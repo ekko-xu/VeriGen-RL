@@ -22,8 +22,8 @@ _INSTRUCTIONS = (
     "Explain a specific check in at least 15 visible characters. Never give the solution, correct "
     "answer, private tests or any label source. Output only "
     "<verification><critique>...</critique><verdict>PASS or FAIL</verdict>"
-    "<confidence>decimal probability of PASS from 0 to 1</confidence></verification>. "
-    "PASS iff probability >= 0.5. Escape XML text.\n"
+    "<confidence>P(solution is PASS) in [0, 1]</confidence></verification>. "
+    "Use >= 0.5 for PASS and < 0.5 for FAIL (e.g. 0.05 if sure it fails, never 0.95). Escape XML text.\n"
 )
 _LEAK = re.compile(
     r"\b(?:reference|official|gold(?:en)?|correct|true|expected|final|actual)\s+"

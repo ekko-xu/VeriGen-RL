@@ -157,8 +157,16 @@ class Pipeline:
             train = [r for r in rows if r.problem.split == "train"]
             async with pooled([teacher], n):
                 report = await distill_sft(bundle, train, teacher, root, concurrency=n, **budget)
-            if not report["accepted"]:
-                raise ValueError("teacher produced no valid supervision")
+            verdicts = report["buckets"]["verdict"]
+            if not report["accepted"] or (
+                self.mode == "benchmark"
+                and read_manifest(root / "run_manifest.json").mode == "benchmark"
+                and not (
+                    verdicts.get("PASS", {}).get("accepted")
+                    and (verdicts.get("EASY_FAIL", {}).get("accepted", 0) + verdicts.get("HARD_FAIL", {}).get("accepted", 0))
+                )
+            ):
+                raise ValueError("teacher must produce valid supervision for both PASS and FAIL candidates")
 
     def dispatch(self, stage: str, spec: dict) -> list[Path]:
         out, a = self.root / stage, self.args
