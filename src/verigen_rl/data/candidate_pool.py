@@ -132,7 +132,7 @@ def hard_negative_stratify(
                 and (box := _BOX.search(c.solution)) is not None
                 and box[1].strip() == extract_answer(c.solution)
                 and len(c.solution.strip()) >= thresholds[p.split]
-                and (votes[p.problem_id, answer] * 2 > totals[p.problem_id] or _bad_step(c.solution))
+                and (votes[p.problem_id, answer] >= min(3, (totals[p.problem_id] // 2) + 1) or _bad_step(c.solution))
             )
             verdict = CodeVerdict.HARD_FAIL if hard else CodeVerdict.EASY_FAIL
             row = PoolItem(problem=p, candidate=c, verdict=verdict, hard_source="natural_hard" if hard else None)

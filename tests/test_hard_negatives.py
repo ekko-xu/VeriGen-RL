@@ -47,6 +47,16 @@ def test_majority_is_per_question_normalized_and_strict() -> None:
     assert [r.hard_source for r in mined] == ["natural_hard", "natural_hard", None, None, None]
 
 
+def test_ten_sample_consensus_accepts_three_not_two() -> None:
+    rows = [
+        *[item(i, "x" * 40 + r"\boxed{7}") for i in range(3)],
+        *[item(i, "x" * 40 + r"\boxed{8}") for i in range(3, 5)],
+        *[item(i, "x" * 40 + r"\boxed{4}", PASS) for i in range(5, 10)],
+    ]
+    mined = hard_negative_stratify(rows)
+    assert [r.verdict for r in mined] == [HARD, HARD, HARD, EASY, EASY, PASS, PASS, PASS, PASS, PASS]
+
+
 def test_short_majority_answer_is_excluded_but_exact_median_survives() -> None:
     rows = [item(0, " " * 100 + WRONG), item(1, "Sum: " + WRONG), item(2, "Total sum: " + WRONG)]
     assert [r.verdict for r in hard_negative_stratify(rows)] == [EASY, HARD, HARD]
