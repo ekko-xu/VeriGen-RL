@@ -79,9 +79,7 @@ class _Rows(torch.autograd.Function):
         return dx, dy, None, None
 
 
-def chunked_selective_log_softmax(
-    logits: Tensor, target_ids: Tensor, chunk_size: int = 32
-) -> Tensor:
+def chunked_selective_log_softmax(logits: Tensor, target_ids: Tensor, chunk_size: int = 32) -> Tensor:
     """Gather one log probability per row. Callers align causal positions before this step."""
     if logits.shape[:-1] != target_ids.shape or target_ids.dtype != torch.long:
         raise ValueError("expected one long token ID per logit row")

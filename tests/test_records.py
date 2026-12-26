@@ -12,13 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 
-from verigen_rl.schemas import (
-    CandidateSolution,
-    GenRMOutput,
-    ProblemRecord,
-    RunManifest,
-    VerifiedTrace,
-)
+from verigen_rl.schemas import CandidateSolution, GenRMOutput, ProblemRecord, RunManifest, VerifiedTrace
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/records.schema.json").read_text(encoding="utf-8"))

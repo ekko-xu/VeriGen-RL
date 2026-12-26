@@ -1,11 +1,6 @@
 """Audited Phase 2 data preparation, candidate verification and teacher filtering."""
 
-from .candidate_pool import (
-    BalancedGroupSampler,
-    PoolItem,
-    build_candidate_pool,
-    hard_negative_stratify,
-)
+from .candidate_pool import BalancedGroupSampler, PoolItem, build_candidate_pool, hard_negative_stratify
 from .dataset_builder import AnswerKey, DatasetBundle, build_dataset
 from .generators import Generation, Generator, OpenAICompatibleGenerator, TransformersGenerator
 from .leakage_guard import assert_zero_leakage

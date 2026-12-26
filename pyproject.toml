@@ -8,8 +8,11 @@ version = "0.3.0"
 description = "Audited candidate pools, deterministic verifiers and calibrated generative rewards"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "matplotlib>=3.9,<4",
+    "numpy>=1.26,<3",
     "datasets>=4.0,<5",
     "httpx>=0.27,<1",
+    "packaging>=23",
     "pydantic>=2.12,<3",
     "pyyaml>=6.0,<7",
     "safetensors>=0.5,<1",
@@ -35,7 +38,6 @@ cpu = [
 gpu = [
     "peft>=0.17,<0.19; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "torch>=2.8,<2.12; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "bitsandbytes>=0.48,<0.52; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [tool.uv]
@@ -67,7 +69,13 @@ addopts = "--strict-markers --strict-config"
 filterwarnings = ["error"]
 
 [tool.ruff]
-line-length = 100
+line-length = 132
 
 [tool.ruff.lint]
 extend-select = ["I", "SIM"]
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false

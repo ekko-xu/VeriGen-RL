@@ -21,9 +21,7 @@ def _restrict(logits: Tensor, support: list[list[int]]) -> Tensor:
 
 
 @torch.no_grad()
-def hf_batched(
-    model: nn.Module, codec: Codec, prompt: list[int], cfg: TrainConfig, seed: int
-) -> list[list[int]]:
+def hf_batched(model: nn.Module, codec: Codec, prompt: list[int], cfg: TrainConfig, seed: int) -> list[list[int]]:
     """One prompt, G independent draws at unit temperature and unrestricted top-p."""
     model.eval()
     rng = torch.Generator(device=cfg.device).manual_seed(seed)
@@ -39,9 +37,7 @@ def hf_batched(
         for i, token in enumerate(x.flatten().tolist()):
             if i not in done:
                 result[i].append(token)
-                if token == codec.eos or (
-                    not codec.grammar and STOP in codec.decode(result[i][-12:])
-                ):
+                if token == codec.eos or (not codec.grammar and STOP in codec.decode(result[i][-12:])):
                     done.add(i)
         if len(done) == cfg.group_size:
             break
@@ -49,12 +45,7 @@ def hf_batched(
 
 
 def rollout(
-    model: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    codec: Codec,
-    prompt: list[int],
-    cfg: TrainConfig,
-    seed: int,
+    model: nn.Module, optimizer: torch.optim.Optimizer, codec: Codec, prompt: list[int], cfg: TrainConfig, seed: int
 ) -> tuple[list[list[int]], list[str]]:
     """The XML root is protocol framing, never predicted or substituted for missing inner tags."""
     if cfg.backend == "hf_batched":
@@ -82,29 +73,15 @@ def rollout(
 
 
 def replay(
-    model: nn.Module,
-    codec: Codec,
-    prompt: list[int],
-    responses: list[list[int]],
-    cfg: TrainConfig,
-    *,
-    entropy: bool = False,
+    model: nn.Module, codec: Codec, prompt: list[int], responses: list[list[int]], cfg: TrainConfig, *, entropy: bool = False
 ) -> tuple[Tensor, Tensor, float]:
     """Keep just response predictors. Right padding is causally invisible to all real actions."""
     width = max(map(len, responses))
-    if (
-        not prompt
-        or width + len(prompt) > cfg.max_seq_len
-        or not all(responses)
-        or (codec.grammar and width > len(codec.grammar))
-    ):
+    if not prompt or width + len(prompt) > cfg.max_seq_len or not all(responses) or (codec.grammar and width > len(codec.grammar)):
         raise ValueError("empty or overlong rollout")
     padding = [s[0] for s in codec.grammar[:width]] if codec.grammar else [codec.pad] * width
     ids = torch.tensor([prompt + r + padding[len(r) :] for r in responses], device=cfg.device)
-    mask = (
-        torch.arange(width, device=cfg.device)[None, :]
-        < torch.tensor(list(map(len, responses)), device=cfg.device)[:, None]
-    )
+    mask = torch.arange(width, device=cfg.device)[None, :] < torch.tensor(list(map(len, responses)), device=cfg.device)[:, None]
 
     # BF16 can project the response once. On CPU even the projection itself is FP32,
     # so checkpoint the selected positions as blocks instead of saving every projection.
@@ -113,11 +90,7 @@ def replay(
         logits = model(input_ids=ids[:, :-1], use_cache=False, logits_to_keep=pos).logits
         logits = _restrict(logits, codec.grammar[start:end])
         logp = chunked_selective_log_softmax(logits, ids[:, pos + 1], cfg.chunk_size)
-        ent = (
-            chunked_entropy(logits, cfg.chunk_size)[mask[:, start:end]].sum()
-            if entropy
-            else logp.new_zeros(())
-        )
+        ent = chunked_entropy(logits, cfg.chunk_size)[mask[:, start:end]].sum() if entropy else logp.new_zeros(())
         return logp, ent
 
     if model.get_output_embeddings().weight.dtype != torch.float32:
@@ -128,11 +101,7 @@ def replay(
     total = 0.0
     for start in range(0, width, size):
         end = min(start + size, width)
-        logp, ent = (
-            checkpoint(project, start, end, use_reentrant=False)
-            if torch.is_grad_enabled()
-            else project(start, end)
-        )
+        logp, ent = checkpoint(project, start, end, use_reentrant=False) if torch.is_grad_enabled() else project(start, end)
         parts.append(logp)
         total += ent.item()
     return torch.cat(parts, dim=1), mask, total

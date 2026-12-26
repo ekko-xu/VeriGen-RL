@@ -2,12 +2,7 @@
 
 from math import fsum
 
-from verigen_rl.rewards import (
-    InvalidGenRMOutput,
-    binary_reward,
-    calibrated_brier_reward,
-    parse_genrm_output,
-)
+from verigen_rl.rewards import InvalidGenRMOutput, binary_reward, calibrated_brier_reward, parse_genrm_output
 
 
 def ece(probs: list[float], labels: list[int]) -> float:
@@ -22,9 +17,7 @@ def ece(probs: list[float], labels: list[int]) -> float:
     return fsum(map(abs, bins)) / len(probs)
 
 
-def score_group(
-    outputs: list[str], verdict: str, arm: int, w_fp: float = 0.0
-) -> tuple[list[float], dict]:
+def score_group(outputs: list[str], verdict: str, arm: int, w_fp: float = 0.0) -> tuple[list[float], dict]:
     """Accuracy counts invalid outputs as misses. Calibration needs a parseable probability."""
     label = int(verdict == "PASS")
     rewards, probs = [], []
@@ -35,11 +28,7 @@ def score_group(
             rewards.append(-1.0)
             continue
         probs.append(report.confidence)
-        rewards.append(
-            binary_reward(report, label)
-            if arm == 3
-            else calibrated_brier_reward(report, label, w_fp=w_fp)
-        )
+        rewards.append(binary_reward(report, label) if arm == 3 else calibrated_brier_reward(report, label, w_fp=w_fp))
     n = len(outputs)
     passed = sum(p >= 0.5 for p in probs)
     return rewards, {

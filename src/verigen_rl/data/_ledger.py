@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from verigen_rl.schemas import RunManifest
+from verigen_rl.schemas.records import BenchmarkManifest, RunManifest, read_manifest
 
 from .generators import Generation, Generator
 from .leakage_guard import assert_zero_leakage
@@ -43,31 +43,32 @@ def publish(path: Path, lines: Iterable[str]) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def ensure_manifest(output: Path, fingerprint: str, *, seed: int) -> RunManifest:
-    """Bind this preparation run to the SFT arm. No Phase 2 output is formal."""
+def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool = False) -> RunManifest:
+    """Bind this preparation run to the SFT arm. Bind the source tier into the cache key."""
     path = output / "run_manifest.json"
     package = Path(__file__).resolve().parents[1]
     sources = {
         str(file.relative_to(package)): sha256(file.read_bytes()).hexdigest()
         for module in ("data", "schemas", "verifiers", "rewards")
-        for file in (package / module).glob("*.py")
+        for file in (package / module).iterdir()
+        if file.suffix in {".py", ".json"}
     }
-    config = digest(["preparation-v1", fingerprint, seed, sources])
+    cls = BenchmarkManifest if pinned else RunManifest
+    config = digest(["preparation-v2", pinned, fingerprint, seed, sources])
     if path.exists():
-        record = RunManifest.model_validate_json(path.read_bytes())
+        record = cls.model_validate_json(path.read_bytes())
         if (
             record.config_sha256 != config
             or record.data_sha256 != fingerprint
             or record.seed != seed
             or record.run_id != "prep-" + config[:20]
-            or (record.arm, record.device, record.model_id, record.model_revision)
-            != (2, "cpu", "verigen-data", "v0.3")
+            or (record.arm, record.device, record.model_id, record.model_revision) != (2, "cpu", "verigen-data", "v0.3")
         ):
             raise ValueError("dataset, implementation or manifest changed; use a fresh directory")
         return record
-    record = RunManifest(
+    record = cls(
         run_id="prep-" + config[:20],
-        mode="synthetic_smoke",
+        mode="benchmark" if pinned else "synthetic_smoke",
         created_at=datetime.now(UTC),
         arm=2,
         device="cpu",
@@ -93,24 +94,15 @@ def checked_run(bundle: "DatasetBundle", output: Path) -> RunManifest:
         stem = "val" if split == "validation" else split
         if sha256((output / f"{stem}.jsonl").read_bytes()).hexdigest() != expected:
             raise ValueError("public split changed since audit")
-    record = RunManifest.model_validate_json((output / "run_manifest.json").read_bytes())
-    return ensure_manifest(output, audit["fingerprint"], seed=record.seed)
+    record = read_manifest(output / "run_manifest.json")
+    return ensure_manifest(output, audit["fingerprint"], seed=record.seed, pinned=record.mode == "benchmark")
 
 
 def settings(model: Generator) -> dict:
     """Only public identity fields enter the cache key, never client or credential repr."""
     info = {
         k: getattr(model, k, None)
-        for k in (
-            "generator_id",
-            "revision",
-            "temperature",
-            "max_new_tokens",
-            "model_path",
-            "token_field",
-            "send_seed",
-            "device",
-        )
+        for k in ("generator_id", "revision", "temperature", "max_new_tokens", "model_path", "token_field", "send_seed", "device")
     }
     if isinstance(getattr(model, "model", None), str):
         info["api_model"] = model.model
@@ -126,9 +118,7 @@ class Ledger:
         self.db, self.stage = db, stage
 
     def read(self, key: str) -> str | None:
-        row = self.db.execute(
-            "SELECT payload FROM jobs WHERE stage=? AND id=?", (self.stage, key)
-        ).fetchone()
+        row = self.db.execute("SELECT payload FROM jobs WHERE stage=? AND id=?", (self.stage, key)).fetchone()
         return row[0] if row else None
 
     def commit(self, key: str, payload: str) -> None:
@@ -151,9 +141,7 @@ def journal(path: Path, stage: str, config: dict) -> Iterator[Ledger]:
         db = sqlite3.connect(path / "ledger.sqlite", isolation_level=None)
         try:
             db.execute("PRAGMA synchronous=FULL")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS jobs(stage TEXT,id TEXT,payload TEXT,PRIMARY KEY(stage,id))"
-            )
+            db.execute("CREATE TABLE IF NOT EXISTS jobs(stage TEXT,id TEXT,payload TEXT,PRIMARY KEY(stage,id))")
             ledger = Ledger(db, stage)
             previous = ledger.read("config")
             spec = encoded(config)
@@ -167,9 +155,7 @@ def journal(path: Path, stage: str, config: dict) -> Iterator[Ledger]:
             db.close()
 
 
-async def bounded[T, R](
-    jobs: Iterable[T], fn: Callable[[T], Awaitable[R]], concurrency: int
-) -> list[R]:
+async def bounded[T, R](jobs: Iterable[T], fn: Callable[[T], Awaitable[R]], concurrency: int) -> list[R]:
     """Bound outstanding tasks, retain deterministic order and drain on failure."""
     if type(concurrency) is not int or concurrency < 1:
         raise ValueError("concurrency must be positive")

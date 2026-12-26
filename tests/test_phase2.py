@@ -11,14 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from verigen_rl.data import (
-    AnswerKey,
-    Generation,
-    PoolItem,
-    build_candidate_pool,
-    build_dataset,
-    distill_sft,
-)
+from verigen_rl.data import AnswerKey, Generation, PoolItem, build_candidate_pool, build_dataset, distill_sft
 from verigen_rl.data._ledger import bounded, digest, journal
 from verigen_rl.data.candidate_pool import _grade
 from verigen_rl.data.fixture import FixtureGenerator, FixtureTeacher, fixture_bundle

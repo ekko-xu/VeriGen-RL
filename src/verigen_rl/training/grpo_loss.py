@@ -48,11 +48,7 @@ def grpo_loss(
     update's policy and KL denominators to sum partial gradients. Metrics are
     local valid-token means, counting only clipping that binds the surrogate.
     """
-    if (
-        logp.ndim != 2
-        or not logp.numel()
-        or any(t.shape != logp.shape for t in (old_logp, ref_logp, mask))
-    ):
+    if logp.ndim != 2 or not logp.numel() or any(t.shape != logp.shape for t in (old_logp, ref_logp, mask)):
         raise ValueError("logprobs and mask must share shape [N,T]")
     if advantages.shape != (logp.shape[0],) or variant not in ("dr_grpo", "dapo"):
         raise ValueError("expected [N] advantages and dr_grpo or dapo")
@@ -62,10 +58,7 @@ def grpo_loss(
         raise ValueError("expected a binary token mask")
     valid = mask.bool()
     lengths = valid.sum(1)
-    if (
-        type(max_completion_length) is not int
-        or not ((lengths > 0) & (lengths <= max_completion_length)).all()
-    ):
+    if type(max_completion_length) is not int or not ((lengths > 0) & (lengths <= max_completion_length)).all():
         raise ValueError("empty or overlong completion")
     tokens = int(lengths.sum().item())
     if denominator is None:

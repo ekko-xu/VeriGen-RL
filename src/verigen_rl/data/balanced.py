@@ -37,9 +37,7 @@ class BalancedGroupSampler:
     Reconstruct with the same seed and batch sizes to replay a sampling epoch.
     """
 
-    def __init__(
-        self, rows: Sequence[PoolItem], *, seed: int = 0, allow_perturbed: bool = False
-    ) -> None:
+    def __init__(self, rows: Sequence[PoolItem], *, seed: int = 0, allow_perturbed: bool = False) -> None:
         if type(seed) is not int or not 0 <= seed < 2**32 or type(allow_perturbed) is not bool:
             raise ValueError("expected 32-bit unsigned seed and boolean allow_perturbed")
         splits = {row.problem.split for row in rows}
@@ -49,9 +47,7 @@ class BalancedGroupSampler:
         if self.split != "train" and allow_perturbed:
             raise ValueError("perturbed candidates are train-only")
         self._rng = Random(seed)
-        self._bins: dict[str, dict[str, list[PoolItem]]] = {
-            key: defaultdict(list) for key in (*_WEIGHTS, _PERTURBED)
-        }
+        self._bins: dict[str, dict[str, list[PoolItem]]] = {key: defaultdict(list) for key in (*_WEIGHTS, _PERTURBED)}
         seen = set()
         excluded = Counter()
         # Canonicalize ledger arrival order before drawing any random numbers.
@@ -70,30 +66,20 @@ class BalancedGroupSampler:
         for bucket in self._bins.values():
             for items in bucket.values():
                 self._rng.shuffle(items)
-        self._meta = {
-            "split": self.split,
-            "seed": seed,
-            "allow_perturbed": allow_perturbed,
-            "excluded": dict(excluded),
-        }
+        self._meta = {"split": self.split, "seed": seed, "allow_perturbed": allow_perturbed, "excluded": dict(excluded)}
         self._batch = 0
         self.last_stats: dict = {}
 
     def sample(self, size: int) -> list[PoolItem]:
         """Fairly share each verdict quota, exhausting natural hard rows first."""
         quotas = _quotas(size)
-        inventory = {
-            key: {g: len(items) for g, items in bucket.items()}
-            for key, bucket in self._bins.items()
-        }
+        inventory = {key: {g: len(items) for g, items in bucket.items()} for key, bucket in self._bins.items()}
         available = {key: sum(counts.values()) for key, counts in inventory.items()}
         available[CodeVerdict.HARD_FAIL] += available[_PERTURBED]
         # Preflight all quotas before consuming either inventory or RNG state.
         for label, quota in quotas.items():
             if available[label] < quota:
-                raise ValueError(
-                    f"insufficient {label}: need {quota}, available {available[label]}"
-                )
+                raise ValueError(f"insufficient {label}: need {quota}, available {available[label]}")
 
         selected = []
         totals = Counter()
@@ -105,10 +91,7 @@ class BalancedGroupSampler:
                     bucket = self._bins[_PERTURBED]
                 # Tie-break within a verdict in favor of the least represented
                 # generator in the batch, then use a seeded random tie-break.
-                g = min(
-                    bucket,
-                    key=lambda gen: (by_generator[gen][label], totals[gen], self._rng.random()),
-                )
+                g = min(bucket, key=lambda gen: (by_generator[gen][label], totals[gen], self._rng.random()))
                 selected.append(bucket[g].pop())
                 if not bucket[g]:
                     del bucket[g]

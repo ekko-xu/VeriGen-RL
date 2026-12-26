@@ -84,9 +84,7 @@ def sample_vllm(
         raise ValueError("vllm_colocated requires exactly one visible CUDA device")
     data = [str(path), prompt, group_size, max_tokens, max_seq_len, rank, seed]
     cmd = [str(Path(python).absolute()), "-I", str(Path(__file__).resolve())]
-    env = dict(
-        os.environ, HF_HUB_OFFLINE="1", VLLM_ENABLE_V1_MULTIPROCESSING="0", VLLM_NO_USAGE_STATS="1"
-    )
+    env = dict(os.environ, HF_HUB_OFFLINE="1", VLLM_ENABLE_V1_MULTIPROCESSING="0", VLLM_NO_USAGE_STATS="1")
     with TemporaryDirectory() as folder, _offload(model, optimizer):
         model.save_pretrained(folder, selected_adapters=["default"], save_embedding_layers=False)
         Path(folder, "input.json").write_text(json.dumps(data))

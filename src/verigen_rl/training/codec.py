@@ -23,9 +23,7 @@ class Codec:
         self.grammar: list[list[int]] = []
         self.hf: Any = None
         if not cfg.tiny:
-            self.hf = AutoTokenizer.from_pretrained(
-                cfg.model_path, local_files_only=True, trust_remote_code=False
-            )
+            self.hf = AutoTokenizer.from_pretrained(cfg.model_path, local_files_only=True, trust_remote_code=False)
             self.eos = self.hf.eos_token_id
             self.pad = self.hf.pad_token_id if self.hf.pad_token_id is not None else self.eos
             return
@@ -61,17 +59,13 @@ class Codec:
 
     def decode(self, tokens: list[int]) -> str:
         if self.hf is not None:
-            return self.hf.decode(
-                tokens, skip_special_tokens=False, clean_up_tokenization_spaces=False
-            )
+            return self.hf.decode(tokens, skip_special_tokens=False, clean_up_tokenization_spaces=False)
         return "".join(self.vocab[i] if i < len(self.vocab) else "�" for i in tokens)
 
     def prompt(self, text: str, *, reserve: int = 0, root: bool = True) -> list[int]:
         """Never silently truncate a solution, a target or a verifier instruction."""
         if self.hf is not None:
-            text = self.hf.apply_chat_template(
-                [{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True
-            )
+            text = self.hf.apply_chat_template([{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True)
         ids = self.encode(text + (ROOT if root else ""))
         if not ids or len(ids) + reserve > self.limit:
             raise TooLong("request exceeds max_seq_len; review the input or generation budget")

@@ -6,12 +6,7 @@ from torch import Tensor
 from torch.nn import functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from verigen_rl.training.memory_ops import (
-    chunked_entropy,
-    chunked_kl_divergence,
-    chunked_selective_log_softmax,
-    k3,
-)
+from verigen_rl.training.memory_ops import chunked_entropy, chunked_kl_divergence, chunked_selective_log_softmax, k3
 
 
 def data(dtype: torch.dtype = torch.float32) -> tuple[Tensor, Tensor, Tensor, Tensor]:

@@ -1,93 +1,114 @@
 # VeriGen-RL
 
-给定一道数学题或编程题和一份候选解，验证器要解释问题、判断能否通过，并估计通过概率。项目计划比较五种验证器，研究校准能否帮助选解，批评能否帮助改对答案。
+**面向后训练实习的工程项目。** 给定一道数学或 Python 题和一份候选解，模型先写批评，再回答能否通过，并给出通过概率。项目把三个问题分开检验。判断对不对？报出的 80% 有多可信？把这条批评交给解题模型后，能多改对几题？
 
-**当前为 Phase 3。** 已可在 Apple Silicon CPU 上运行真实微型 Qwen2 的标量奖励模型、批评 SFT 与两种在线 RLVR 更新。单卡 4090 具备独立的 BF16 配置，完整 4B 训练和峰值显存尚未上卡验证。没有正式基准成绩。
+**已验证**　Mac CPU 离线完成合成数据构建、真实 tiny-Qwen3 前反向与权重更新、冻结参考切换、五臂重载、留出候选选解、三项干预及图表复现。**待验证**　4B 单步峰值、单卡长跑、真实 OOD 生成器和各基准表现。当前没有可用于简历的真实准确率或提升数字。
 
-## 安装与验证
+## 五分钟上手
 
-Python 3.12 和 uv。在 Apple Silicon macOS 上从仓库根目录运行以下命令。首次安装需要获取 Python 依赖，本地测试不访问模型或基准数据。
+需要 Python 3.12、uv 和 Git。Apple Silicon 在仓库根目录运行下列命令。首次安装需要下载依赖，具体时间取决于网络。冒烟过程不下载模型，不调用 API。
 
 ```sh
-uv sync --extra dev
+uv sync --locked --extra dev
+uv run python scripts/run_smoke_e2e.py --out artifacts/cpu
+uv run python scripts/run_smoke_e2e.py --out artifacts/cpu
 uv run pytest -q
+uv run ruff check
 uv lock --check
-uv run ruff check src scripts tests
-uv run ruff format --check src scripts tests
 ```
 
-Python 判题进程在 macOS 依赖系统 `libsandbox`，在 Linux 依赖 `libseccomp.so.2`（Debian/Ubuntu 的 `libseccomp2`）。缺少系统隔离能力时会停止。测试启用警告即失败，可用 `uv run pytest -q -rs --hypothesis-show-statistics` 查看属性测试的生成次数。
+第一遍打开 `artifacts/cpu/build-report/report.md`，同目录有 4 张 SVG、4 张 PNG 和包含所有区间的 `statistics.json`。第二遍应看到 10 次 `Verified, skipping`。改过代码或配置请使用新目录。Linux x86_64 CPU 需要 `libseccomp.so.2`，在 sync 和每次 run 时加 `--extra cpu`。macOS 判题使用系统 libsandbox。沙箱不可用时直接失败。
 
-Linux 上测试不需要 CUDA。两种 Linux extra 互斥，安装和运行时都要保留对应的 extra。例如 Linux CPU 使用下表安装命令后，执行 `uv run --extra cpu pytest -q`。
+这 24 题由 16 题训练、4 题验证、4 题留出组成。候选及教师样例为合成输入，训练和判断使用真实的两层随机初始化 Qwen，CPU 评测限制 XML 语法。每个学习臂两步只检查实现是否连通。所有图表标注 **[SMOKE ONLY - NOT REAL BENCHMARK]**。
 
-| 目标 | 安装命令 | PyTorch 来源 |
+## 数据如何流动
+
+```mermaid
+flowchart LR
+    A[题族切分] --> B[SHA-256 和 5-gram 泄漏门禁]
+    B --> C[训练 / 验证池]
+    C --> D[并发采样与 SQLite 账本]
+    D --> E[数学判等 / Python 两层测试]
+    E --> F[训练候选批评拒绝采样]
+    F --> G[1 · Scalar-ORM]
+    F --> H[2 · SFT-GenRM]
+    H --> I[3 · RLVR-Bin]
+    H --> J[4 · RLVR-Calib]
+    B --> K[隔离保留题 / 未见生成器]
+    K --> L[冻结后五臂评分]
+    M[0 · Base-Judge] --> L
+    G --> L
+    H --> L
+    I --> L
+    J --> L
+    L --> N[选解 / 三项干预 / 按题配对区间]
+```
+
+| 臂 | 训练信号 | 重点检查 |
 | --- | --- | --- |
-| macOS arm64 CPU | `uv sync --locked --extra dev` | PyPI 原生轮子 |
-| Linux x86_64 CPU | `uv sync --locked --extra dev --extra cpu` | PyTorch CPU 索引 |
-| Linux x86_64 RTX 4090 | `uv sync --locked --extra dev --extra gpu` | PyTorch cu128 索引，另装 bitsandbytes |
+| 0 Base-Judge | 冻结底座零样本 | 起点与格式合规率 |
+| 1 Scalar-ORM | 同一批候选，最后有效 token 线性头、BCE、验证集温度缩放 | 标量评分能否选对 |
+| 2 SFT-GenRM | 只监督通过拒绝采样的批评和判决片段 | 学会解释后的表现 |
+| 3 RLVR-Bin | 从 Arm 2 初始化，二元正确性与格式奖励 | 在线强化学习的增量 |
+| 4 RLVR-Calib | 从 Arm 2 初始化，方向与 Brier 得分，按生成器均衡采样 | 过度自信和困难错解误放 |
 
-依赖分流遵循 [uv 的 PyTorch 配置](https://docs.astral.sh/uv/guides/integration/pytorch/)。驱动兼容、训练数值和 24 GB 显存峰值仍须在目标机器实测。
+Arm 4 同时改变奖励和采样。仅比较 Arm 3 与 4 不能把差异全归给 Brier。训练侧自然困难错解优先，目标 PASS / HARD_FAIL / EASY_FAIL 为 50% / 35% / 15%。验证与测试分开，主评测保留自然频率。代码过基础测试但没过增强测试才算 HARD_FAIL。超时没有二元真值。
 
-## 在 Mac CPU 上运行五臂冒烟
+## 为什么概率值得训练
 
-```sh
-uv run python scripts/train.py --profile smoke --out artifacts/phase3
-uv run python scripts/train.py --profile smoke --out artifacts/phase3 --resume
+令 $p=P(\mathrm{PASS}\mid x,s)$，$y\in\{0,1\}$ 是独立判题器的标签。只有 $p\ge 0.5$ 时才能输出 PASS。方向冲突与 XML 非法直接扣分。合法输出的主奖励为
+
+$$R=w_a\mathbf 1[(p\ge 0.5)=y]+w_b[1-(p-y)^2],\qquad w_a\ge 0,\ w_b>0.$$
+
+若真实后验为 $q$，则 $\mathbb E[(p-y)^2]=(p-q)^2+q(1-q)$。报 $p=q$ 既选中期望正确率最高的方向，又唯一最小化平方误差。因此在指定后验和合法输出上，诚实报概率是唯一最优策略。额外扣除 $w_{fp}\mathbf 1[p\ge 0.5,y=0]p^2$ 会改变最优解，只能作为消融。采样改变训练分布后，仍要在目标分布重新测校准。
+
+[在线训练](src/verigen_rl/training/train_rlvr.py) 默认用组内中心化 $A_i=r_i-\bar r$，固定长度分母与非对称裁剪 $[0.8,1.28]$。奖励全相等的组在重试后跳过优化器和调度器。单底座挂训练与冻结 SFT 两套 LoRA。[分块算子](src/verigen_rl/training/memory_ops.py) 与回放限制词表投影位置并分块做归一化。参考惩罚使用 $d=\log\pi_{ref}-\log\pi_\theta$ 和 $\exp(d)-1-d$。这是采样估计，单步值有噪声。
+
+## 如何读结果
+
+- 每题固定 16 个候选，按同一顺序取 1、2、4、8、16 个前缀。Pass@1 是均匀抽一个的期望。数学比较多数、最高分与同答案概率加总，代码比较最高分与前二中至少一条通过。
+- 预先固定首个候选做一次改写、对抗语气和反向批评前缀干预。净收益为救回数减改坏数，再除以可重评的修订数，另报覆盖。干预只能测模型对文本变化的敏感性。
+- 同题整组配对，按域和题型重采样 20,000 次。精确 McNemar 检验只解释预先固定的二元终点。非法判决计错，配对概率指标只用双方都有合法概率的交集。
+- ProcessBench 只做冻结后的整条推理链二分类。官方 EvalPlus 测试需要单独审核来源与适配，内置断言没有官方成绩资格。
+
+### 正式结果待填
+
+以下仅为栏位。真实实验须通过完整清单、泄漏、权重和评测证据校验，合成结果不能填入。
+
+| 臂 | Accuracy | Brier ↓ | ECE ↓ | Hard FPR ↓ | BoN@16 | 改写净收益 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Base-Judge | — | — | — | — | — | — |
+| Scalar-ORM | — | — | — | — | — | 不适用 |
+| SFT-GenRM | — | — | — | — | — | — |
+| RLVR-Bin | — | — | — | — | — | — |
+| RLVR-Calib | — | — | — | — | — | — |
+
+## 4090 复现入口
+
+[实跑操作手册](docs/4090_RUNBOOK.md) 包含完整私有文件格式、CPU 准备、显存探测、监控与恢复。以下命令适用于**已获授权的独占 Linux 单卡**。共享 SHARED 只走手册里的午夜控制器。先在私有目录准备七份快照、模型、提供者配置以及分别保管的测试输入。开发集调用使用授权后端，可能计费。
+
+```bash
+set -euo pipefail
+umask 077
+export W="$HOME/private-run" R="$HOME/private-run/run" M="$HOME/private-run/model" H="$HOME/private-run/holdout"
+uv sync --locked --extra cpu
+prep=(.venv/bin/python scripts/run_4090_pipeline.py --run-dir "$R" --cache-dir "$W/sources" --providers "$W/providers.yaml")
+"${prep[@]}" prepare-data
+"${prep[@]}" sample-pool
+"${prep[@]}" distill-sft
+.venv/bin/python scripts/prepare_holdout.py --run-dir "$R" --holdout "$H"
+export CUDA_VISIBLE_DEVICES=0
+uv sync --locked --extra gpu
+P=$(mktemp -d "$W/probe.XXXXXXXX")
+.venv/bin/python scripts/preflight_4090.py --model-path "$M" --out "$P"
+job=(.venv/bin/python scripts/run_4090_pipeline.py --run-dir "$R" --model-path "$M" --preflight "$P" --holdout "$H")
+for arm in orm sft rlvr_bin rlvr_calib; do "${job[@]}" train-arm --arm "$arm"; done
+"${job[@]}" eval-all
+"${job[@]}" build-report
 ```
 
-默认先用合成数据构建经过审计的候选池。Arm 0 只做验证集二选一检查，Arm 1 至 4 各执行两步。汇总见 `artifacts/phase3/run_summary.json`。模型为随机初始化的真实 Qwen2，CPU 冒烟使用 XML 语法约束。所有产物固定标为 `synthetic_smoke`。无需下载预训练权重。
+配置目标为 Qwen3-4B-Instruct-2507、BF16、LoRA 32/64、总长 2,048、每组 8 条。真实峰值门槛严格小于 20,000,000,000 字节，静态检查不能放行。
 
-[Phase 3 运行手册](docs/PHASE3.md) 包含独立训练、4090 部署、可选 vLLM、显存测试、验证口径和 checkpoint 恢复方式。
+## 代码阅读路线
 
-## 在 CPU 上复现数据管线
-
-```sh
-uv run python scripts/phase2_smoke.py --output-dir artifacts/phase2 --verify-resume
-```
-
-这条命令不联网。24 道合成题按训练 16、验证 4、留出 4 划分。两路模拟生成器只回答前 20 题，Phase 1 判题器实际执行判题。脚本还会在临时目录分别中断候选采样和教师蒸馏，比对恢复前后的文件，并独立注入原题与改写题。复用输出目录可检查已有记录。
-
-先看 `acceptance.json`、`split_audit.json`、`balance_report.json` 和 `distill_report.json`。所有产物均为 `synthetic_smoke`。真实数据适配、离线缓存格式、教师接入和限制见 [Phase 2 数据管线](docs/PHASE2.md)。
-
-## 用一份错误答案检查奖励
-
-```python
-from verigen_rl.verifiers import verify_code, verify_math
-from verigen_rl.rewards import (
-    binary_reward, calibrated_brier_reward, localization_bonus,
-    parse_genrm_output, verify_strict_propriety,
-)
-
-assert verify_math(r"由此得到 \boxed{\frac{1}{2}}", "50%")
-result = verify_code(
-    "def magnitude(x): return x",
-    base_tests=["assert magnitude(3) == 3"],
-    plus_tests=["assert magnitude(-2) == 2"],
-)
-assert result == "HARD_FAIL"
-
-xml = """<verification>
-  <critique>函数直接返回输入，没有处理负数输入时应当取相反数的情况。</critique>
-  <verdict>FAIL</verdict>
-  <confidence>0.1</confidence>
-  <first_error_step>0</first_error_step>
-</verification>"""
-output = parse_genrm_output(xml)
-assert binary_reward(output, label=0) == 1.0
-assert calibrated_brier_reward(output, label=0) == 0.995
-assert localization_bonus(output) == 0.0
-assert localization_bonus(output, first_error_step=0, weight=0.05) == 0.05
-assert verify_strict_propriety()
-```
-
-示例中函数通过正数测试，却没有正确处理负数，所以它是困难负例。判断里的 0.1 表示候选解有 10% 的概率通过。未提供首错金标时定位奖励为零。将判断改为 `PASS` 而保留 0.1 会触发格式错误。可直接向两种奖励函数传入 XML，格式错误都返回 −1。
-
-## 使用边界
-
-- 数学判题支持精确分数、常见 LaTeX、实数表达式、有限集合和单变量不等式。符号超时抛出 `TimeoutError`。不支持的语法可能被判错，不能直接当作通用数学证明工具。
-- Python 基础层与增强层分别在受限子进程中运行。传入可信的 Python 断言，且两层都要执行断言。返回 `PASS`、`EASY_FAIL`、`HARD_FAIL` 或 `TIMEOUT`。只适用于本地受控算法题。macOS 通过监测驻留内存和复核峰值限额，无法阻止瞬时超量分配。请阅读[隔离边界](docs/ARCHITECTURE.md#代码验证器)。
-- 记录协议已升级到 v0.3，生成候选记录温度、输入和输出 token 数。XML 必须有单一 `verification` 根节点，批评至少 15 个可见字符。首错步可省略，序号从 0 开始，`NONE` 表示明确无错。默认 `w_fp=0`，开启误放惩罚后不再保证严格适当性。
-
-[架构与实验协议](docs/ARCHITECTURE.md) · [协作规则](AGENTS.md) · [数据契约](src/verigen_rl/schemas/records.py) · [JSON Schema](docs/records.schema.json) · [测试](tests/)
-
-修改契约后执行 `uv run python scripts/export_schema.py > docs/records.schema.json`，再运行测试核对版本。
+[项目协议与公式](docs/ARCHITECTURE.md) · [数据与沙箱](docs/PHASE2.md) · [训练与显存](docs/PHASE3.md) · [15 个设计问题](docs/DESIGN.md) · [运行手册](docs/4090_RUNBOOK.md)

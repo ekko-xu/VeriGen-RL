@@ -40,9 +40,7 @@ def sft_loss(model: nn.Module, codec: Codec, row: PoolItem, xml: str, chunk_size
     ids, labels = assistant_tokens(codec, judge_prompt(row), xml)
     device = next(model.parameters()).device
     indices = torch.where(labels[0] != -100)[0]
-    logits = model(
-        input_ids=ids.to(device), use_cache=False, logits_to_keep=(indices - 1).to(device)
-    ).logits
+    logits = model(input_ids=ids.to(device), use_cache=False, logits_to_keep=(indices - 1).to(device)).logits
     return assistant_only_loss(logits, labels[:, indices].to(device), chunk_size)
 
 
@@ -50,9 +48,7 @@ def sft_loss(model: nn.Module, codec: Codec, row: PoolItem, xml: str, chunk_size
 def verdict_logit(model: nn.Module, codec: Codec, row: PoolItem) -> Tensor:
     """Log odds from a fixed, label-free two-choice prompt. No validation teacher calls."""
     text = judge_prompt(row).split("\n", 1)[1]
-    prefix = codec.prompt(
-        "Judge the proposed solution. Reply only PASS or FAIL.\n" + text, root=False
-    )
+    prefix = codec.prompt("Judge the proposed solution. Reply only PASS or FAIL.\n" + text, root=False)
 
     def score(word: str) -> Tensor:
         target = codec.encode(word)
@@ -65,14 +61,7 @@ def verdict_logit(model: nn.Module, codec: Codec, row: PoolItem) -> Tensor:
     return score("PASS") - score("FAIL")
 
 
-def train_sft(
-    cfg: TrainConfig,
-    data_dir: Path,
-    out: Path,
-    *,
-    resume: bool = False,
-    sft_dir: Path | None = None,
-) -> dict:
+def train_sft(cfg: TrainConfig, data_dir: Path, out: Path, *, resume: bool = False, sft_dir: Path | None = None) -> dict:
     """Run the audited Arm 2 entry point."""
     from .engine import run
 

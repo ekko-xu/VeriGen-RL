@@ -3,7 +3,6 @@
 import json
 import math
 from datetime import UTC, datetime
-from hashlib import file_digest
 from pathlib import Path
 from random import Random
 
@@ -14,7 +13,8 @@ from torch import nn
 from verigen_rl.data import BalancedGroupSampler, PoolItem
 from verigen_rl.data._ledger import digest, encoded, publish
 from verigen_rl.models.backbone import build_model, hashes, restore, state
-from verigen_rl.schemas import RunManifest
+from verigen_rl.schemas.records import BenchmarkManifest, RunManifest, read_manifest
+from verigen_rl.utils.seal import checksum
 
 from .codec import Codec, TooLong
 from .config import TrainConfig
@@ -23,11 +23,6 @@ from .metrics import ece
 from .train_orm import orm_logit, orm_loss
 from .train_rlvr import online_step
 from .train_sft import assistant_tokens, sft_loss, verdict_logit
-
-
-def checksum(path: Path) -> str:
-    with path.open("rb") as f:
-        return file_digest(f, "sha256").hexdigest()
 
 
 def _eligible(data: TrainingData, codec: Codec, cfg: TrainConfig, out: Path) -> TrainingData:
@@ -56,7 +51,7 @@ def _eligible(data: TrainingData, codec: Codec, cfg: TrainConfig, out: Path) -> 
 
 def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
     """Both RL arms require a completed, compatible and unmodified SFT export."""
-    record = RunManifest.model_validate_json((path / "run_manifest.json").read_bytes())
+    record = read_manifest(path / "run_manifest.json")
     summary = json.loads((path / "summary.json").read_bytes())
     source = TrainConfig.read(path / "config.json")
     if (
@@ -66,10 +61,7 @@ def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
         or source.arm != 2
         or summary["updates"] < 1
         or summary["run_id"] != record.run_id
-        or any(
-            getattr(source, k) != getattr(cfg, k)
-            for k in ("model_id", "rank", "alpha", "seed", "model_path")
-        )
+        or any(getattr(source, k) != getattr(cfg, k) for k in ("model_id", "rank", "alpha", "seed", "model_path"))
         or checksum(path / "best.safetensors") != summary["best_sha256"]
     ):
         raise ValueError("incompatible or modified SFT checkpoint")
@@ -82,9 +74,7 @@ def _order(data: TrainingData, cfg: TrainConfig) -> list:
     if cfg.arm == 4:
         return BalancedGroupSampler(rows, seed=cfg.seed).sample(cfg.steps)
     rng = Random(cfg.seed)
-    return [
-        r for _ in range(math.ceil(cfg.steps / len(rows))) for r in rng.sample(rows, len(rows))
-    ][: cfg.steps]
+    return [r for _ in range(math.ceil(cfg.steps / len(rows))) for r in rng.sample(rows, len(rows))][: cfg.steps]
 
 
 @torch.no_grad()
@@ -129,12 +119,15 @@ def run(
     if cfg.arm not in expected:
         raise ValueError("wrong arm for this entry point")
     data = load_data(data_dir)
+    provenance = read_manifest(data_dir / "run_manifest.json")
+    formal = provenance.mode == "benchmark" and not cfg.tiny and cfg.device == "cuda"
+    manifest_cls = BenchmarkManifest if formal else RunManifest
     parent = _parent(sft_dir or out.parent / "arm2", cfg, data) if cfg.arm >= 3 else None
     identity = digest([cfg.model_dump(), data.fingerprint, checksum(parent) if parent else None])
     out.mkdir(parents=True, exist_ok=True)
     manifest = out / "run_manifest.json"
     if resume:
-        record = RunManifest.model_validate_json(manifest.read_bytes())
+        record = manifest_cls.model_validate_json(manifest.read_bytes())
         if (
             record.config_sha256 != identity
             or record.run_id != "arm" + str(cfg.arm) + "-" + identity[:16]
@@ -146,8 +139,8 @@ def run(
     else:
         if any(out.iterdir()):
             raise FileExistsError("choose an empty directory or --resume")
-        record = RunManifest(
-            mode="synthetic_smoke",
+        record = manifest_cls(
+            mode="benchmark" if formal else "synthetic_smoke",
             run_id="arm" + str(cfg.arm) + "-" + identity[:16],
             arm=cfg.arm,
             config_sha256=identity,
@@ -174,19 +167,16 @@ def run(
     initial = hashes(model)
     if parent and (
         initial["lora"] != initial["reference"]
-        or initial["base"]
-        != json.loads((parent.parent / "summary.json").read_bytes())["after"]["base"]
+        or initial["base"] != json.loads((parent.parent / "summary.json").read_bytes())["after"]["base"]
     ):
         raise ValueError("SFT reference or base mismatch")
     if not cfg.arm:
-        summary = {"mode": record.mode, "updates": 0, **_evaluate(model, codec, val, cfg)}
+        summary = {"mode": record.mode, "before": initial, "updates": 0, **_evaluate(model, codec, val, cfg)}
         publish(out / "summary.json", [encoded(summary)])
         return summary
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(params, lr=cfg.lr, weight_decay=0.0)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, cfg.steps * (cfg.policy_epochs if cfg.arm >= 3 else 1)
-    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, cfg.steps * (cfg.policy_epochs if cfg.arm >= 3 else 1))
     ckpt = out / "latest.pt"
     history = []
     best, stale = math.inf, 0
@@ -217,39 +207,28 @@ def run(
         lr = optimizer.param_groups[0]["lr"]
         if cfg.arm >= 3:
             anchor = data.supervised[i % len(data.supervised)]
-            info = online_step(
-                model, codec, row, anchor, cfg, optimizer, cfg.seed + i * (cfg.retries + 1), update
-            )
+            info = online_step(model, codec, row, anchor, cfg, optimizer, cfg.seed + i * (cfg.retries + 1), update)
         else:
             item, xml = row
-            loss = (
-                orm_loss(model, codec, item)
-                if cfg.arm == 1
-                else sft_loss(model, codec, item, xml, cfg.chunk_size)
-            )
+            loss = orm_loss(model, codec, item) if cfg.arm == 1 else sft_loss(model, codec, item, xml, cfg.chunk_size)
             if not torch.isfinite(loss):
                 raise FloatingPointError(item.candidate.candidate_id)
             loss.backward()
-            info = {
-                "candidate_id": item.candidate.candidate_id,
-                "loss": loss.item(),
-                "updates": 1,
-                "grad_norm": update(),
-            }
+            info = {"candidate_id": item.candidate.candidate_id, "loss": loss.item(), "updates": 1, "grad_norm": update()}
         if cfg.arm < 3 and ((i + 1) % cfg.eval_every == 0 or i + 1 == cfg.steps):
             info.update(_evaluate(model, codec, val, cfg))
             criterion = info["val_loss"] + cfg.ece_weight * info["val_ece"]
             stale = 0 if criterion < best else stale + 1
             best = min(criterion, best)
         peak = torch.cuda.max_memory_allocated() / 2**20 if cfg.device == "cuda" else 0.0
+        if cfg.device == "cuda" and torch.cuda.max_memory_reserved() >= 20_000_000_000:
+            raise RuntimeError("20 GB reserved memory limit exceeded")
         info.update(step=i + 1, lr=lr, arm=cfg.arm, peak_vram_mb=peak, mode=record.mode)
         line = encoded(info)
         # Checkpoint metadata must remain safe to read with torch.load(weights_only=True).
         history.append(json.loads(line))
         saving = (i + 1) % cfg.save_every == 0 or i + 1 == cfg.steps or stale >= cfg.patience
-        if (cfg.arm >= 3 and saving and any(h["updates"] for h in history)) or (
-            "val_loss" in info and not stale
-        ):
+        if (cfg.arm >= 3 and saving and any(h["updates"] for h in history)) or ("val_loss" in info and not stale):
             if cfg.tiny:
                 best_probe = _probe(model, codec, val[0], cfg)
             save_file(state(model), out / "best.tmp")
@@ -272,10 +251,7 @@ def run(
             (out / "next.tmp").replace(ckpt)
         with (out / "train.jsonl").open("a", encoding="utf-8") as log:
             log.write(line + "\n")
-        print(
-            f"arm {cfg.arm} step {i + 1}/{cfg.steps} loss={info['loss']} grad_norm={info['grad_norm']:.6f}",
-            flush=True,
-        )
+        print(f"arm {cfg.arm} step {i + 1}/{cfg.steps} loss={info['loss']} grad_norm={info['grad_norm']:.6f}", flush=True)
         if stale >= cfg.patience:
             break
     after = hashes(model)

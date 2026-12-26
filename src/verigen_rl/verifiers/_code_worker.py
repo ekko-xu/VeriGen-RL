@@ -111,11 +111,7 @@ def _namespace() -> dict:
         )
 
     def limited_import(
-        name: str,
-        globals: dict | None = None,
-        locals: dict | None = None,
-        fromlist: tuple[str, ...] | None = None,
-        level: int = 0,
+        name: str, globals: dict | None = None, locals: dict | None = None, fromlist: tuple[str, ...] | None = None, level: int = 0
     ) -> SimpleNamespace:
         if level or name not in modules or any(s.startswith("_") for s in fromlist or ()):
             raise ImportError("module not permitted")
@@ -150,9 +146,7 @@ def _candidate(source: str) -> ast.Module:
     }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
-            names = (
-                [node.module] if isinstance(node, ast.ImportFrom) else [n.name for n in node.names]
-            )
+            names = [node.module] if isinstance(node, ast.ImportFrom) else [n.name for n in node.names]
             if getattr(node, "level", 0) or any(n not in _MODULES for n in names):
                 raise ValueError("disallowed import")
             if any(n.name.startswith("_") or n.name == "*" for n in node.names):
@@ -162,8 +156,7 @@ def _candidate(source: str) -> ast.Module:
         if isinstance(node, ast.Attribute) and (
             node.attr.startswith("_")
             or not isinstance(node.ctx, ast.Load)
-            or node.attr
-            in {"gi_frame", "cr_frame", "ag_frame", "tb_frame", "f_globals", "f_locals"}
+            or node.attr in {"gi_frame", "cr_frame", "ag_frame", "tb_frame", "f_globals", "f_locals"}
         ):
             raise ValueError("unsafe attribute")
     return tree

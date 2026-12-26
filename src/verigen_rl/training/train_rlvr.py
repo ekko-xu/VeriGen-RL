@@ -19,9 +19,7 @@ from .train_sft import sft_loss
 
 
 @torch.no_grad()
-def cached_logps(
-    model: PeftModel, codec: Codec, prefix: list[int], batches: list, cfg: TrainConfig
-) -> tuple[list, list]:
+def cached_logps(model: PeftModel, codec: Codec, prefix: list[int], batches: list, cfg: TrainConfig) -> tuple[list, list]:
     """Switch back before constructing ANY differentiable policy graph or recomputing it."""
     model.eval()
 
@@ -64,9 +62,7 @@ def online_step(
         adv, zero = group_advantages(torch.tensor([rewards], device=cfg.device), cfg.normalize_std)
         stats["completion_tokens"] += sum(map(len, responses))
         if zero and attempt < cfg.retries:
-            stats["discarded"].append(
-                {"reports": reports, "rewards": rewards, "seed": seed + attempt}
-            )
+            stats["discarded"].append({"reports": reports, "rewards": rewards, "seed": seed + attempt})
         stats.update(
             diagnostics,
             attempts=attempt + 1,
@@ -81,14 +77,7 @@ def online_step(
     else:
         # Skip Adam, weight decay, KL and PTX. Even a zero gradient can move Adam's moments.
         return dict(
-            stats,
-            grad_norm=0.0,
-            loss=None,
-            kl_mean=None,
-            entropy=None,
-            clip_frac_low=None,
-            clip_frac_high=None,
-            ptx_loss=None,
+            stats, grad_norm=0.0, loss=None, kl_mean=None, entropy=None, clip_frac_low=None, clip_frac_high=None, ptx_loss=None
         )
     batches = [responses[i : i + cfg.microbatch] for i in range(0, len(responses), cfg.microbatch)]
     old, reference = cached_logps(model, codec, prefix, batches, cfg)
@@ -131,14 +120,7 @@ def online_step(
     return stats
 
 
-def train_rlvr(
-    cfg: TrainConfig,
-    data_dir: Path,
-    out: Path,
-    *,
-    resume: bool = False,
-    sft_dir: Path | None = None,
-) -> dict:
+def train_rlvr(cfg: TrainConfig, data_dir: Path, out: Path, *, resume: bool = False, sft_dir: Path | None = None) -> dict:
     """Run the audited Arm 3/4 entry point."""
     from .engine import run
 

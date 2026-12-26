@@ -4,13 +4,7 @@ import json
 
 from pydantic import TypeAdapter
 
-from verigen_rl.schemas import (
-    CandidateSolution,
-    GenRMOutput,
-    ProblemRecord,
-    RunManifest,
-    VerifiedTrace,
-)
+from verigen_rl.schemas import CandidateSolution, GenRMOutput, ProblemRecord, RunManifest, VerifiedTrace
 
 if __name__ == "__main__":
     records = TypeAdapter(

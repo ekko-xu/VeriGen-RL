@@ -86,9 +86,7 @@ class OpenAICompatibleGenerator(_Settings):
         if not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("invalid HTTP timeout")
         if self.token_field is None:
-            self.token_field = (
-                "max_completion_tokens" if url.host == "api.openai.com" else "max_tokens"
-            )
+            self.token_field = "max_completion_tokens" if url.host == "api.openai.com" else "max_tokens"
         if self.token_field not in {"max_tokens", "max_completion_tokens"}:
             raise ValueError("unsupported token budget field")
         if self.send_seed is None:
@@ -123,9 +121,7 @@ class OpenAICompatibleGenerator(_Settings):
             data = response.json()
             (choice,) = data["choices"]
             usage = data["usage"]
-            return Generation(
-                choice["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"]
-            )
+            return Generation(choice["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"])
         except (ValueError, KeyError, TypeError):
             raise ValueError("invalid chat response or missing token usage") from None
 
@@ -166,11 +162,7 @@ class TransformersGenerator(_Settings):
             if self.model is None:
                 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-                opts = {
-                    "revision": self.revision,
-                    "local_files_only": True,
-                    "trust_remote_code": False,
-                }
+                opts = {"revision": self.revision, "local_files_only": True, "trust_remote_code": False}
                 tokenizer = AutoTokenizer.from_pretrained(self.model_path, **opts)
                 model = AutoModelForCausalLM.from_pretrained(self.model_path, dtype="auto", **opts)
                 self.model, self.tokenizer = model.to(self.device).eval(), tokenizer
@@ -182,9 +174,7 @@ class TransformersGenerator(_Settings):
                     messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
                 )
             else:
-                inputs = self.tokenizer(
-                    messages[0]["content"], return_tensors="pt", return_token_type_ids=False
-                )
+                inputs = self.tokenizer(messages[0]["content"], return_tensors="pt", return_token_type_ids=False)
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
             prompt_tokens = inputs["input_ids"].shape[-1]
             kwargs = {"temperature": self.temperature} if self.temperature else {}

@@ -1,0 +1,86 @@
+{
+  "_MATH": {
+    "Count the seeds in six trays of fourteen. Compute 6 * 14.": "Equal tray sizes call for multiplication.",
+    "An archive receives two boxes of files. Evaluate 37 + 28 for the total.": "Both boxes contribute to the file count.",
+    "A bus loses passengers at a stop. Find the remaining count from 91 - 36.": "Departures reduce the initial passenger count.",
+    "Measure a rectangular rug in square feet using the product 8 * 11.": "Area multiplies the two perpendicular lengths.",
+    "How far apart are the two milestones? Calculate 82 - 47.": "The distance is the gap between the two markers.",
+    "Combine two shifts of volunteer time in minutes by computing 26 + 43.": "Disjoint work periods contribute additively.",
+    "A cyclist repeats an identical lap. Find the distance given by 7 * 12.": "Each lap adds the same length to the route.",
+    "Subtract a coupon from a purchase. What amount is 75 - 32?": "The discount must reduce the amount paid.",
+    "Two alloys are poured into a mold. Compute the combined mass 31 + 48.": "No material leaves the mold during mixing.",
+    "Find the edge count of a complete bipartite graph from 9 * 10.": "Every vertex on one side pairs with each opposite vertex."
+  },
+  "_CODE": {
+    "magnitude": "Return the distance from zero on the number line.",
+    "eligible": "Decide if a bank balance is nonnegative, counting zero as eligible.",
+    "floor_zero": "Replace negative readings with zero and leave all other readings intact.",
+    "digits": "Count decimal digits without counting a minus sign.",
+    "half_floor": "Divide the signed integer by two, rounding down even below zero.",
+    "units": "Extract the rightmost decimal digit of the magnitude of a signed amount.",
+    "direction": "Encode negative, zero and positive movements by minus one, zero and one.",
+    "square": "Compute the square of the signed input, which is always nonnegative.",
+    "odd": "Test whether an integer, including a negative one, is odd.",
+    "clock": "Wrap a signed hour offset into the twenty-four hour clock starting at midnight."
+  },
+  "_EXPRESSIONS": {
+    "magnitude": [
+      "abs(x)",
+      "x"
+    ],
+    "eligible": [
+      "x >= 0",
+      "True"
+    ],
+    "floor_zero": [
+      "max(x, 0)",
+      "x"
+    ],
+    "digits": [
+      "len(str(abs(x)))",
+      "len(str(x))"
+    ],
+    "half_floor": [
+      "x // 2",
+      "int(x / 2)"
+    ],
+    "units": [
+      "abs(x) % 10",
+      "x % 10"
+    ],
+    "direction": [
+      "(x > 0) - (x < 0)",
+      "int(x > 0)"
+    ],
+    "square": [
+      "x ** 2",
+      "x * abs(x)"
+    ],
+    "odd": [
+      "x % 2 != 0",
+      "x > 0 and x % 2 != 0"
+    ],
+    "clock": [
+      "x % 24",
+      "abs(x) % 24"
+    ]
+  },
+  "_HOLDOUT": [
+    [
+      "math",
+      "Find the least positive multiple shared by six and eight."
+    ],
+    [
+      "math",
+      "A proof says 3 + 4 = 7, then 7 < 6. Locate the first incorrect step."
+    ],
+    [
+      "code",
+      "Design a Python routine that reverses the vowels of a string."
+    ],
+    [
+      "code",
+      "Merge overlapping time intervals and output disjoint ranges in order."
+    ]
+  ]
+}

@@ -44,14 +44,7 @@ def _score[T: (float, Fraction)](p: T, y: int, w_acc: T, w_brier: T, w_fp: T) ->
     return w_acc * (passed == y) + w_brier * (1 - (p - y) ** 2) - w_fp * (passed and y == 0) * p**2
 
 
-def calibrated_brier_reward(
-    output: Attempt,
-    label: int,
-    *,
-    w_acc: float = 0.5,
-    w_brier: float = 0.5,
-    w_fp: float = 0.0,
-) -> float:
+def calibrated_brier_reward(output: Attempt, label: int, *, w_acc: float = 0.5, w_brier: float = 0.5, w_fp: float = 0.0) -> float:
     """Arm 4. A positive false-pass penalty is a separate, generally improper ablation."""
     _validate_label(label)
     _validate_calibrated(w_acc, w_brier, w_fp)
@@ -62,9 +55,7 @@ def calibrated_brier_reward(
     return _score(p, label, w_acc, w_brier, w_fp)
 
 
-def localization_bonus(
-    output: Attempt, first_error_step: ErrorStep | None = None, *, weight: float = 1.0
-) -> float:
+def localization_bonus(output: Attempt, first_error_step: ErrorStep | None = None, *, weight: float = 1.0) -> float:
     """Pay only for an exact annotated position. NONE is explicit, null is unlabelled."""
     _validate_weights(weight)
     if first_error_step is None:
@@ -79,12 +70,7 @@ def localization_bonus(
 
 
 def verify_strict_propriety(
-    q: float | None = None,
-    *,
-    grid_size: int = 100,
-    w_acc: float = 0.5,
-    w_brier: float = 0.5,
-    w_fp: float = 0.0,
+    q: float | None = None, *, grid_size: int = 100, w_acc: float = 0.5, w_brier: float = 0.5, w_fp: float = 0.0
 ) -> bool:
     """Check that every alternative report scores strictly below the true probability.
 

@@ -55,9 +55,7 @@ class TrainConfig(BaseModel):
             raise ValueError("invalid sequence budget or step count")
         if self.device == "cuda" and self.dtype != "bfloat16":
             raise ValueError("single GPU profile requires BF16")
-        if self.backend == "vllm_colocated" and (
-            self.device != "cuda" or self.tiny or not self.vllm_python or self.arm < 3
-        ):
+        if self.backend == "vllm_colocated" and (self.device != "cuda" or self.tiny or not self.vllm_python or self.arm < 3):
             raise ValueError("vLLM requires CUDA, a separate interpreter and a local RL model")
         return self
 

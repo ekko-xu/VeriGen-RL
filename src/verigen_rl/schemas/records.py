@@ -2,19 +2,13 @@
 belong in a judge prompt. Labels, evidence and model outputs are separate facts.
 """
 
+import json
 import re
 import unicodedata
+from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import (
-    AfterValidator,
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationInfo,
-    model_validator,
-)
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 Identifier = Annotated[str, Field(pattern=r"^\S+$")]
 Text = Annotated[str, Field(pattern=r"\S")]  # Preserve indentation in code.
@@ -22,24 +16,13 @@ Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Seed = Annotated[int, Field(ge=0, lt=2**32)]
 ErrorStep = Annotated[int, Field(ge=0)] | Literal["NONE"]
 
-_TEST_DOMAINS = {
-    "MATH-500": "math",
-    "HumanEval+": "code",
-    "MBPP+": "code",
-    "ProcessBench": "math",
-}
+_TEST_DOMAINS = {"MATH-500": "math", "HumanEval+": "code", "MBPP+": "code", "ProcessBench": "math"}
 
 
 class _Record(BaseModel):
     """Reject coercion, unknown fields and unvalidated changes at data boundaries."""
 
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        strict=True,
-        allow_inf_nan=False,
-        revalidate_instances="always",
-    )
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False, revalidate_instances="always")
 
 
 class ProblemRecord(_Record):
@@ -50,9 +33,7 @@ class ProblemRecord(_Record):
             "allOf": [
                 {
                     "if": {"properties": {"dataset": {"const": dataset}}},
-                    "then": {
-                        "properties": {"split": {"const": "test"}, "domain": {"const": domain}}
-                    },
+                    "then": {"properties": {"split": {"const": "test"}, "domain": {"const": domain}}},
                 }
                 for dataset, domain in _TEST_DOMAINS.items()
             ]
@@ -108,9 +89,7 @@ _INJECTION = re.compile(
 def _check_critique(critique: str) -> str:
     """Reject hidden control tags, padding, periodic text and low-diversity loops."""
     normalized = unicodedata.normalize("NFKC", critique)
-    visible = "".join(
-        c for c in normalized if not c.isspace() and unicodedata.category(c)[0] not in "CM"
-    )
+    visible = "".join(c for c in normalized if not c.isspace() and unicodedata.category(c)[0] not in "CM")
     if len(visible) < 15:
         raise ValueError("critique needs at least 15 visible characters")
     if _INJECTION.search(normalized.casefold()) or _INJECTION.search(visible.casefold()):
@@ -134,24 +113,12 @@ class GenRMOutput(_Record):
     model_config = ConfigDict(
         json_schema_extra={
             "if": {"properties": {"verdict": {"const": "PASS"}}},
-            "then": {
-                "properties": {
-                    "confidence": {"minimum": 0.5},
-                    "first_error_step": {"enum": [None, "NONE"]},
-                }
-            },
-            "else": {
-                "properties": {
-                    "confidence": {"exclusiveMaximum": 0.5},
-                    "first_error_step": {"type": ["integer", "null"]},
-                }
-            },
+            "then": {"properties": {"confidence": {"minimum": 0.5}, "first_error_step": {"enum": [None, "NONE"]}}},
+            "else": {"properties": {"confidence": {"exclusiveMaximum": 0.5}, "first_error_step": {"type": ["integer", "null"]}}},
         }
     )
 
-    critique: Annotated[
-        Text, Field(min_length=15, max_length=16_384), AfterValidator(_check_critique)
-    ]
+    critique: Annotated[Text, Field(min_length=15, max_length=16_384), AfterValidator(_check_critique)]
     verdict: Literal["PASS", "FAIL"]
     confidence: float = Field(ge=0, le=1)
     first_error_step: ErrorStep | None = None
@@ -161,12 +128,8 @@ class GenRMOutput(_Record):
         """A probability of exactly one half breaks in favor of PASS."""
         if (self.verdict == "PASS") != (self.confidence >= 0.5):
             raise ValueError("PASS requires confidence >= 0.5, FAIL requires confidence < 0.5")
-        if self.first_error_step is not None and (
-            (self.first_error_step == "NONE") != (self.verdict == "PASS")
-        ):
-            raise ValueError(
-                "first_error_step must be NONE for PASS or a zero-based index for FAIL"
-            )
+        if self.first_error_step is not None and ((self.first_error_step == "NONE") != (self.verdict == "PASS")):
+            raise ValueError("first_error_step must be NONE for PASS or a zero-based index for FAIL")
         return self
 
 
@@ -177,10 +140,7 @@ class VerifiedTrace(_Record):
         json_schema_extra={
             "allOf": [
                 {
-                    "if": {
-                        "required": ["hard_negative"],
-                        "properties": {"hard_negative": {"const": True}},
-                    },
+                    "if": {"required": ["hard_negative"], "properties": {"hard_negative": {"const": True}}},
                     "then": {"properties": {"label": {"const": 0}}},
                 },
                 {
@@ -242,3 +202,16 @@ class RunManifest(_Record):
             if missing:
                 raise ValueError(f"missing manifest fields: {sorted(missing)}")
         return self
+
+
+class BenchmarkManifest(RunManifest):
+    """Separate wire type for pinned source snapshots and downstream real models."""
+
+    mode: Literal["benchmark"]
+
+
+def read_manifest(path: Path) -> RunManifest:
+    """Load explicitly tagged receipts. Never infer an upgrade from a filename or device."""
+    raw = path.read_bytes()
+    cls = BenchmarkManifest if json.loads(raw).get("mode") == "benchmark" else RunManifest
+    return cls.model_validate_json(raw)

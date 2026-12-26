@@ -1,0 +1,283 @@
+"""One auditable stage per invocation. Only training and eval require a real CUDA receipt."""
+
+import argparse
+import asyncio
+import fcntl
+import gc
+import json
+import os
+import subprocess
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Event, Thread
+
+import yaml
+
+from verigen_rl.data import OpenAICompatibleGenerator, PoolItem, build_candidate_pool, build_dataset, distill_sft
+from verigen_rl.data._ledger import digest
+from verigen_rl.data.dataset_builder import _standard
+from verigen_rl.data.fixture import FixtureGenerator, FixtureTeacher, fixture_bundle
+from verigen_rl.eval.report_builder import ARMS, build_report
+from verigen_rl.schemas.records import read_manifest
+from verigen_rl.training.config import TrainConfig
+from verigen_rl.utils.seal import DEPS, checksum, seal, verify
+
+if __package__:
+    from . import preflight_4090
+    from .evaluate_pool import evaluate
+else:
+    import preflight_4090
+    from evaluate_pool import evaluate
+
+ROOT = Path(__file__).resolve().parents[1]
+PREP = ("prepare-data", "sample-pool", "distill-sft")
+FILES = {
+    "prepare-data": "train.jsonl val.jsonl test.jsonl split_audit.json excluded_families.json run_manifest.json",
+    "sample-pool": "pool_config.json candidates.jsonl pool_receipt.json reference_audit.json",
+    "distill-sft": "teacher_config.json sft_traces.jsonl sft_train.jsonl distill_report.json distill_attempts.jsonl ledger.sqlite",
+}
+
+
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    for flag in ("model-path", "cache-dir", "preflight", "providers", "holdout", "exclude-families"):
+        parser.add_argument("--" + flag, type=Path)
+    parser.add_argument("--fetch", action="store_true", help="Populate missing public source snapshots")
+    parser.add_argument("--smoke", action="store_true", help="Only local fixture and tiny Qwen3")
+    parser.add_argument("--shared", action="store_true")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in (*PREP, "eval-all", "build-report"):
+        sub.add_parser(name)
+    sub.add_parser("train-arm").add_argument("--arm", choices=ARMS[1:], required=True)
+    return parser.parse_args(argv)
+
+
+def provider(spec: dict) -> OpenAICompatibleGenerator:
+    """Credentials are resolved only after a verified cache miss and never serialized."""
+    options = spec.copy()
+    key = options.pop("key_env", None)
+    if "api_key" in options:
+        raise ValueError("credential values must not be stored in YAML")
+    if key and not os.getenv(key):
+        raise ValueError(f"missing {key}")
+    return OpenAICompatibleGenerator(**options, api_key=os.getenv(key) if key else None)
+
+
+class Pipeline:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.root = args.run_dir.resolve()
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.root.stat().st_mode & 0o077:
+            raise PermissionError("private --run-dir must have mode 0700")
+        self.data = self.root / "data"
+        self.mode = "synthetic_smoke" if args.smoke else "benchmark"
+        self.git = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.code = digest(
+            {
+                str(f.relative_to(ROOT)): checksum(f)
+                for d in ("src/verigen_rl", "scripts")
+                for f in (ROOT / d).rglob("*")
+                if f.suffix in {".py", ".json"}
+            }
+        )
+        self.hardware = None
+        self.bundle = None
+        if args.smoke:
+            if args.fetch or args.providers or args.model_path or args.holdout:
+                raise ValueError("smoke forbids real sources")
+            import torch
+
+            torch.set_num_threads(1)
+
+    def config(self, stage: str) -> dict:
+        a = self.args
+        spec = {"stage": stage, "mode": self.mode, "implementation": self.code}
+        if stage in PREP and not a.smoke:
+            if not a.cache_dir:
+                raise ValueError("--cache-dir required")
+            spec["sources"] = str(a.cache_dir.resolve())
+            spec["exclude"] = json.loads(a.exclude_families.read_bytes()) if a.exclude_families else []
+            if stage != "prepare-data":
+                if not a.providers:
+                    raise ValueError("--providers required")
+                spec["providers"] = checksum(a.providers)
+        if stage.startswith("arm"):
+            if not a.smoke and not a.model_path:
+                raise ValueError("--model-path required")
+            profile = "smoke" if a.smoke else "4090"
+            kw = {"model_id": "tiny-qwen3"} if a.smoke else {"model_path": str(a.model_path.resolve())}
+            cfg = TrainConfig.read(ROOT / f"configs/{profile}/{stage}.yaml", **kw)
+            if stage != f"arm{cfg.arm}" or (cfg.tiny, cfg.device) != (a.smoke, "cpu" if a.smoke else "cuda"):
+                raise ValueError("hardware profile mismatch")
+            spec["train"] = cfg.model_dump()
+        if stage == "eval-all" and not a.smoke:
+            if not a.holdout:
+                raise ValueError("--holdout required")
+            spec["export"] = checksum(a.holdout / "manifest.json")
+        return spec
+
+    def prepare(self, stage: str, spec: dict) -> None:
+        a, root = self.args, self.data
+        exclude = frozenset(spec.get("exclude", []))
+        if stage == "prepare-data":
+            self.bundle = build_dataset(root, fixture=a.smoke, cache_dir=a.cache_dir, offline=not a.fetch, exclude_families=exclude)
+            if read_manifest(root / "run_manifest.json").mode != self.mode:
+                raise ValueError("expected complete pinned snapshots for all seven sources")
+            return
+        bundle = self.bundle or (fixture_bundle() if a.smoke else _standard(a.cache_dir, True, 0.1, 0, exclude))
+        providers = {} if a.smoke else yaml.safe_load(a.providers.read_text())
+        if stage == "sample-pool":
+            gens = [FixtureGenerator("smoke")] if a.smoke else [provider(g) for g in providers["generators"]]
+            unseen = frozenset(["fixture-ood"] if a.smoke else providers["held_out"])
+            if not unseen:
+                raise ValueError("reserve an OOD generator")
+            asyncio.run(
+                build_candidate_pool(
+                    bundle, gens, root, held_out_generators=unseen, samples_per_generator=providers.get("samples", 5)
+                )
+            )
+        else:
+            teacher = FixtureTeacher() if a.smoke else provider(providers["teacher"])
+            rows = map(PoolItem.model_validate_json, (root / "candidates.jsonl").read_bytes().splitlines())
+            report = asyncio.run(distill_sft(bundle, [r for r in rows if r.problem.split == "train"], teacher, root))
+            if not report["accepted"]:
+                raise ValueError("teacher produced no valid supervision")
+
+    def dispatch(self, stage: str, spec: dict) -> list[Path]:
+        out, a = self.root / stage, self.args
+        if stage in PREP:
+            self.prepare(stage, spec)
+            files = [self.data / n for n in FILES[stage].split()]
+            if stage == "prepare-data":
+                tag = self.root / "run_manifest.json"
+                expected = json.loads((self.data / "run_manifest.json").read_bytes())
+                if not tag.exists():
+                    seal(tag, expected)
+                if json.loads(tag.read_bytes()) != expected:
+                    raise ValueError("root run manifest mismatch")
+                files.append(tag)
+            return files
+        if stage == "build-report":
+            build_report(self.root, out)
+        else:
+            if not a.smoke and not self.hardware:
+                if not a.preflight or not a.model_path:
+                    raise ValueError("require a current --preflight and --model-path")
+                self.hardware = preflight_4090.require_pass(a.preflight, a.model_path, shared=a.shared)
+            if self.hardware:
+                snapshot = self.root / ".state/model.json"
+                provenance = {"model_sha256": self.hardware["model_sha256"]}
+                if not snapshot.exists():
+                    seal(snapshot, provenance)
+                if json.loads(snapshot.read_bytes()) != provenance:
+                    raise ValueError("snapshot differs from the first training arm")
+                for dep in DEPS[stage]:
+                    if (
+                        dep.startswith("arm")
+                        and json.loads((self.root / dep / "manifest.json").read_bytes())["model_sha256"]
+                        != self.hardware["model_sha256"]
+                    ):
+                        raise ValueError("snapshot differs from parent arm")
+            from verigen_rl.training.engine import run
+
+            if stage == "eval-all":
+                evaluate(self.root, a.holdout, a.model_path)
+            else:
+                result = run(TrainConfig.model_validate(spec["train"]), self.data, out, resume=(out / "run_manifest.json").exists())
+                if stage != "arm0" and result["updates"] < 1:
+                    raise ValueError("no optimizer update, refusing to publish checkpoint")
+            gc.collect()
+        return [p for p in out.rglob("*") if p.is_file() and ".progress" not in p.parts and not p.name.endswith(".tmp")]
+
+    def stage(self, stage: str) -> None:
+        if stage == "eval-all":
+            for arm in ("arm1", "arm2", "arm3", "arm4"):
+                if not (self.root / arm / "manifest.json").is_file():
+                    raise ValueError(f"missing completed {arm}")
+            self.stage("arm0")
+        out = self.root / stage
+        spec = self.config(stage)
+        config = digest(spec)
+        receipt = out / "manifest.json"
+        if receipt.exists():
+            old = verify(self.root, stage, self.mode)
+            if old["config_sha256"] != config:
+                raise ValueError("changed configuration, choose a new run directory")
+            print("Verified, skipping", stage, flush=True)
+            return
+        parents = {}
+        seen = set()
+        for dep in DEPS[stage]:
+            verify(self.root, dep, self.mode, seen)
+            parents[dep] = checksum(self.root / dep / "manifest.json")
+        run_state = self.root / ".state"
+        run_state.mkdir(exist_ok=True)
+        intent = run_state / (stage + ".json")
+        identity = {"config_sha256": config, "requires": parents, "stage": stage, "mode": self.mode, "git_commit": self.git}
+        if not intent.exists():
+            seal(intent, identity)
+        if json.loads(intent.read_bytes()) != identity:
+            raise ValueError("stale partial stage")
+        print("Starting", stage, flush=True)
+        start = time.monotonic()
+        identity["started_at"] = datetime.now(UTC).isoformat()
+        stop = Event()
+
+        def heartbeat():
+            while not stop.wait(15):
+                print(stage, f"{time.monotonic() - start:.0f}s", flush=True)
+
+        Thread(target=heartbeat, daemon=True).start()
+        try:
+            files = self.dispatch(stage, spec)
+            if self.config(stage) != spec:
+                raise ValueError("inputs changed during stage")
+            out.mkdir(exist_ok=True)
+            hashes = {str(p.relative_to(self.root)): checksum(p) for p in files}
+            peak = 0
+            if self.hardware:
+                import torch
+
+                peak = torch.cuda.max_memory_reserved()
+                identity["model_sha256"] = self.hardware["model_sha256"]
+                if peak >= preflight_4090.LIMIT:
+                    raise RuntimeError("20 GB safety margin exceeded")
+            seal(
+                receipt,
+                identity
+                | {
+                    "files": hashes,
+                    "data_sha256": digest(hashes),
+                    "exit_status": 0,
+                    "wall_seconds": time.monotonic() - start,
+                    "peak_vram_bytes": peak,
+                },
+            )
+            print("Sealed", stage, flush=True)
+        except BaseException as exc:
+            seal(
+                run_state / f"{stage}-{time.time_ns()}.failed.json",
+                identity | {"exit_status": 1, "error": type(exc).__name__, "wall_seconds": time.monotonic() - start},
+            )
+            raise
+        finally:
+            stop.set()
+
+    def execute(self, stages: list[str]) -> None:
+        with (self.root / ".pipeline.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for stage in stages:
+                self.stage(stage)
+
+
+def main(argv: list[str] | None = None) -> None:
+    os.umask(0o077)
+    args = parse(argv)
+    Pipeline(args).execute([f"arm{ARMS.index(args.arm)}" if args.cmd == "train-arm" else args.cmd])
+
+
+if __name__ == "__main__":
+    main()

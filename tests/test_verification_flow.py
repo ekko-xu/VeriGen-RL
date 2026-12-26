@@ -5,12 +5,7 @@ from hashlib import sha256
 
 import pytest
 
-from verigen_rl.rewards import (
-    binary_reward,
-    calibrated_brier_reward,
-    localization_bonus,
-    parse_genrm_output,
-)
+from verigen_rl.rewards import binary_reward, calibrated_brier_reward, localization_bonus, parse_genrm_output
 from verigen_rl.schemas import CandidateSolution, ProblemRecord, VerifiedTrace
 from verigen_rl.verifiers import CodeVerdict, verify_code, verify_math
 

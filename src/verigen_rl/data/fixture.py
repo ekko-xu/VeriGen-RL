@@ -4,76 +4,22 @@ import asyncio
 import json
 import operator
 import re
+from pathlib import Path
 
 from verigen_rl.schemas import ProblemRecord
 
 from .dataset_builder import AnswerKey, DatasetBundle
 from .generators import Generation
 
-# The first eight of each domain are training rows, the next two are validation.
-# Hand-calculated gold answers stay separate from the mock's arithmetic.
-_MATH = {
-    "Count the seeds in six trays of fourteen. Compute 6 * 14.": "Equal tray sizes call for multiplication.",
-    "An archive receives two boxes of files. Evaluate 37 + 28 for the total.": "Both boxes contribute to the file count.",
-    "A bus loses passengers at a stop. Find the remaining count from 91 - 36.": "Departures reduce the initial passenger count.",
-    "Measure a rectangular rug in square feet using the product 8 * 11.": "Area multiplies the two perpendicular lengths.",
-    "How far apart are the two milestones? Calculate 82 - 47.": "The distance is the gap between the two markers.",
-    "Combine two shifts of volunteer time in minutes by computing 26 + 43.": "Disjoint work periods contribute additively.",
-    "A cyclist repeats an identical lap. Find the distance given by 7 * 12.": "Each lap adds the same length to the route.",
-    "Subtract a coupon from a purchase. What amount is 75 - 32?": "The discount must reduce the amount paid.",
-    "Two alloys are poured into a mold. Compute the combined mass 31 + 48.": "No material leaves the mold during mixing.",
-    "Find the edge count of a complete bipartite graph from 9 * 10.": "Every vertex on one side pairs with each opposite vertex.",
-}
-_CODE = {
-    "magnitude": "Return the distance from zero on the number line.",
-    "eligible": "Decide if a bank balance is nonnegative, counting zero as eligible.",
-    "floor_zero": "Replace negative readings with zero and leave all other readings intact.",
-    "digits": "Count decimal digits without counting a minus sign.",
-    "half_floor": "Divide the signed integer by two, rounding down even below zero.",
-    "units": "Extract the rightmost decimal digit of the magnitude of a signed amount.",
-    "direction": "Encode negative, zero and positive movements by minus one, zero and one.",
-    "square": "Compute the square of the signed input, which is always nonnegative.",
-    "odd": "Test whether an integer, including a negative one, is odd.",
-    "clock": "Wrap a signed hour offset into the twenty-four hour clock starting at midnight.",
-}
-
-# Candidate templates contain no assertions. Private test vectors are supplied
-# only to the builder. Inputs in the two columns are 5 and -3, respectively.
-_EXPRESSIONS = {
-    "magnitude": ("abs(x)", "x"),
-    "eligible": ("x >= 0", "True"),
-    "floor_zero": ("max(x, 0)", "x"),
-    "digits": ("len(str(abs(x)))", "len(str(x))"),
-    "half_floor": ("x // 2", "int(x / 2)"),
-    "units": ("abs(x) % 10", "x % 10"),
-    "direction": ("(x > 0) - (x < 0)", "int(x > 0)"),
-    "square": ("x ** 2", "x * abs(x)"),
-    "odd": ("x % 2 != 0", "x > 0 and x % 2 != 0"),
-    "clock": ("x % 24", "abs(x) % 24"),
-}
-_HOLDOUT = (
-    ("math", "Find the least positive multiple shared by six and eight."),
-    ("math", "A proof says 3 + 4 = 7, then 7 < 6. Locate the first incorrect step."),
-    ("code", "Design a Python routine that reverses the vowels of a string."),
-    ("code", "Merge overlapping time intervals and output disjoint ranges in order."),
-)
+# Ordered fixtures: eight training and two validation items per domain.
+_TABLES = json.loads(Path(__file__).with_suffix(".json").read_bytes())
+_MATH, _CODE, _EXPRESSIONS, _HOLDOUT = (_TABLES[k] for k in ("_MATH", "_CODE", "_EXPRESSIONS", "_HOLDOUT"))
 
 
 def fixture_bundle() -> DatasetBundle:
     """Create 16 train, 4 validation and 4 held-out prompts, two domains per split."""
     math_gold = (84, 65, 55, 88, 35, 69, 84, 43, 79, 90)
-    vectors = (
-        (5, 3),
-        (True, False),
-        (5, 0),
-        (1, 1),
-        (2, -2),
-        (5, 3),
-        (1, -1),
-        (25, 9),
-        (True, True),
-        (5, 21),
-    )
+    vectors = ((5, 3), (True, False), (5, 0), (1, 1), (2, -2), (5, 3), (1, -1), (25, 9), (True, True), (5, 21))
     records = []
     keys = {}
 
@@ -98,11 +44,7 @@ def fixture_bundle() -> DatasetBundle:
         add(
             "code",
             f"Implement {name}(x) for integer x. {_CODE[name]}",
-            AnswerKey(
-                entry_point=name,
-                base_tests=(f"assert {name}(5) == {base}",),
-                plus_tests=(f"assert {name}(-3) == {plus}",),
-            ),
+            AnswerKey(entry_point=name, base_tests=(f"assert {name}(5) == {base}",), plus_tests=(f"assert {name}(-3) == {plus}",)),
         )
     for domain, prompt in _HOLDOUT:
         add(domain, prompt)
@@ -174,9 +116,7 @@ class FixtureTeacher(FixtureGenerator):
             _, number = _arithmetic(question)
             valid = solution.endswith(f"\\boxed{{{number}}}")
             reason = _MATH[question] + (
-                " The calculation matches that operation."
-                if valid
-                else " Recomputing the operation gives a different result."
+                " The calculation matches that operation." if valid else " Recomputing the operation gives a different result."
             )
         else:
             name = question.split("(")[0].removeprefix("Implement ")
@@ -199,6 +139,5 @@ class FixtureTeacher(FixtureGenerator):
         verdict, p = ("PASS", "0.90") if valid else ("FAIL", "0.10")
         return _reply(
             prompt,
-            f"<verification><critique>{reason}</critique><verdict>{verdict}</verdict>"
-            f"<confidence>{p}</confidence></verification>",
+            f"<verification><critique>{reason}</critique><verdict>{verdict}</verdict><confidence>{p}</confidence></verification>",
         )

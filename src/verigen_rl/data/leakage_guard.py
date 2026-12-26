@@ -148,19 +148,13 @@ def _publish(path: Path, report: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def assert_zero_leakage(
-    train: Pool, val: Pool, test: Pool, audit_path: Path = Path("split_audit.json")
-) -> dict:
+def assert_zero_leakage(train: Pool, val: Pool, test: Pool, audit_path: Path = Path("split_audit.json")) -> dict:
     """Atomically replace the receipt, including on overlap, and block any unresolved pool."""
     try:
         # Revalidate even frozen rows: model_copy(update=...) skips Pydantic validation.
-        train, val, test = (
-            tuple(ProblemRecord.model_validate(row) for row in rows) for rows in (train, val, test)
-        )
+        train, val, test = (tuple(ProblemRecord.model_validate(row) for row in rows) for rows in (train, val, test))
     except (ValueError, TypeError):
-        _publish(
-            Path(audit_path), {"status": "blocked", "unresolved": 1, "issues": {"invalid_row": 1}}
-        )
+        _publish(Path(audit_path), {"status": "blocked", "unresolved": 1, "issues": {"invalid_row": 1}})
         raise ValueError("split leakage audit blocked: invalid_row") from None
     pools = dict(zip(_SPLITS, (train, val, test), strict=True))
     issues = Counter()

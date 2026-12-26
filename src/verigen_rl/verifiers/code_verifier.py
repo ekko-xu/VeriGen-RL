@@ -56,10 +56,7 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
 
 def _run_tier(code: str, tests: str, deadline: float, memory: int) -> bool:
     """Check one tier. The result channel is an exit code, never candidate output."""
-    with (
-        tempfile.TemporaryDirectory(prefix="verigen-") as cwd,
-        tempfile.TemporaryFile(dir=cwd) as src,
-    ):
+    with tempfile.TemporaryDirectory(prefix="verigen-") as cwd, tempfile.TemporaryFile(dir=cwd) as src:
         src.write(json.dumps([code, tests]).encode("ascii"))
         src.seek(0)
         remaining = deadline - time.monotonic()
@@ -117,12 +114,7 @@ def _run_tier(code: str, tests: str, deadline: float, memory: int) -> bool:
 
 
 def verify_code(
-    code: str,
-    base_tests: str | Sequence[str],
-    plus_tests: str | Sequence[str],
-    *,
-    timeout: float = 3.0,
-    memory_mb: int = 256,
+    code: str, base_tests: str | Sequence[str], plus_tests: str | Sequence[str], *, timeout: float = 3.0, memory_mb: int = 256
 ) -> CodeVerdict:
     """Grade Python against trusted base and enhanced assertions within one deadline.
 

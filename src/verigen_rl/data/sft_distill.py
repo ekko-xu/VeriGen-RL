@@ -57,10 +57,7 @@ def _screen(xml: str, label: int) -> tuple[GenRMOutput | None, str, str]:
     if (
         _LEAK.search(text)
         or _LEAK.search(compact)
-        or re.search(
-            r"(?:correctanswer|finalanswer|groundtruth|reference(?:solution|answer)|theansweris)",
-            compact,
-        )
+        or re.search(r"(?:correctanswer|finalanswer|groundtruth|reference(?:solution|answer)|theansweris)", compact)
     ):
         return None, "answer_leak", ""
     if _GENERIC.search(text):
@@ -69,17 +66,11 @@ def _screen(xml: str, label: int) -> tuple[GenRMOutput | None, str, str]:
     return output, "accepted", skeleton
 
 
-def _admit(
-    root: Path, bundle: DatasetBundle, rows: Sequence[PoolItem], teacher: Generator, run_id: str
-) -> None:
+def _admit(root: Path, bundle: DatasetBundle, rows: Sequence[PoolItem], teacher: Generator, run_id: str) -> None:
     """Require exact membership in the sealed, independently labelled pool."""
     db = sqlite3.connect((root / "ledger.sqlite").resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        stored = dict(
-            db.execute(
-                "SELECT id,payload FROM jobs WHERE stage='pool' AND id IN ('config','complete')"
-            )
-        )
+        stored = dict(db.execute("SELECT id,payload FROM jobs WHERE stage='pool' AND id IN ('config','complete')"))
     finally:
         db.close()
     if "complete" not in stored or "config" not in stored:
@@ -100,10 +91,7 @@ def _admit(
     if not rows or len({r.candidate.candidate_id for r in rows}) != len(rows):
         raise ValueError("empty or duplicate distillation input")
     for row in rows:
-        if (
-            row.problem != train.get(row.problem.problem_id)
-            or digest(row.model_dump(mode="json")) not in known
-        ):
+        if row.problem != train.get(row.problem.problem_id) or digest(row.model_dump(mode="json")) not in known:
             raise ValueError("only sealed train candidates can enter distillation")
 
 
@@ -120,7 +108,11 @@ async def distill_sft(
 ) -> dict:
     """Generate only from public train inputs and keep at most one target per candidate."""
     root = Path(output_dir)
+    from .generators import OpenAICompatibleGenerator, TransformersGenerator
+
     run = checked_run(bundle, root)
+    if run.mode == "benchmark" and any(type(g) not in (OpenAICompatibleGenerator, TransformersGenerator) for g in [teacher]):
+        raise ValueError("cannot mix synthetic providers into a pinned dataset")
     rows = [PoolItem.model_validate(r) for r in rows]
     if (
         type(attempts_per_candidate) is not int
@@ -132,11 +124,7 @@ async def distill_sft(
         raise ValueError("invalid attempt count or seed")
     _admit(root, bundle, rows, teacher, run.run_id)
     items = sorted(
-        (
-            r
-            for r in rows
-            if r.verdict != CodeVerdict.TIMEOUT and (allow_perturbed or not r.parent_id)
-        ),
+        (r for r in rows if r.verdict != CodeVerdict.TIMEOUT and (allow_perturbed or not r.parent_id)),
         key=lambda r: r.candidate.candidate_id,
     )
     spec = {
@@ -155,18 +143,14 @@ async def distill_sft(
         async def one(job: tuple[PoolItem, int]) -> tuple:
             row, index = job
             c = row.candidate
-            prompt = _INSTRUCTIONS + encoded(
-                {"problem": row.problem.prompt, "solution": c.solution}
-            )
+            prompt = _INSTRUCTIONS + encoded({"problem": row.problem.prompt, "solution": c.solution})
             tid = digest([c.candidate_id, index, seed, spec["teacher"]])
             request_seed = int(tid[:8], 16)
             reply = await log.call(tid, teacher, prompt, request_seed)
             parsed, reason, skeleton = _screen(reply.text, int(row.verdict == CodeVerdict.PASS))
             return row, tid, request_seed, prompt, reply, parsed, reason, skeleton
 
-        attempts = await bounded(
-            ((r, i) for r in items for i in range(attempts_per_candidate)), one, concurrency
-        )
+        attempts = await bounded(((r, i) for r in items for i in range(attempts_per_candidate)), one, concurrency)
         # A repeated generic rationale across unrelated questions disqualifies every copy.
         families = defaultdict(set)
         for row, *_, skeleton in attempts:
@@ -175,9 +159,7 @@ async def distill_sft(
         seen, accepted = set(), set()
         evidence, traces, targets = [], [], []
         reasons = Counter()
-        buckets = {
-            k: defaultdict(Counter) for k in ("domain", "verdict", "generator_id", "hard_source")
-        }
+        buckets = {k: defaultdict(Counter) for k in ("domain", "verdict", "generator_id", "hard_source")}
         for row, tid, request_seed, prompt, reply, out, reason, skeleton in attempts:
             c, p = row.candidate, row.problem
             if out is not None:
@@ -225,14 +207,7 @@ async def distill_sft(
             )
             traces.append(trace.model_dump_json())
             targets.append(
-                encoded(
-                    {
-                        "messages": [
-                            {"role": "user", "content": prompt},
-                            {"role": "assistant", "content": reply.text.strip()},
-                        ]
-                    }
-                )
+                encoded({"messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply.text.strip()}]})
             )
         n = len(attempts)
         report = {

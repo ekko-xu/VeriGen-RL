@@ -55,8 +55,7 @@ _UNIT_NAMES = {
 }
 _UNITS = {name: key for key, names in _UNIT_NAMES.items() for name in names.split()}
 _UNIT = re.compile(
-    r"(?<=[0-9})])\s*(" + "|".join(map(re.escape, _UNITS)) + r")(?:\^?([23])|\^\{([23])\})?$",
-    re.IGNORECASE | re.ASCII,
+    r"(?<=[0-9})])\s*(" + "|".join(map(re.escape, _UNITS)) + r")(?:\^?([23])|\^\{([23])\})?$", re.IGNORECASE | re.ASCII
 )
 _TOKENS = re.compile(rf"{_NUMBER}|\\?[a-zA-Z]+|<=|>=|\*\*|\S")
 _FUNCS = {"sqrt", "sin", "cos", "tan", "log", "abs"}
@@ -116,9 +115,7 @@ def _extract(text: str) -> _Candidate | None:
 def _normalize(answer: str) -> tuple[str, str, str]:
     """Preserve mathematical structure. Recognize units, without converting scales."""
     answer = answer.translate(
-        str.maketrans(
-            {"−": "-", "×": "*", "÷": "/", "≤": "<=", "≥": ">=", "²": "^2", "³": "^3", "√": "sqrt"}
-        )
+        str.maketrans({"−": "-", "×": "*", "÷": "/", "≤": "<=", "≥": ">=", "²": "^2", "³": "^3", "√": "sqrt"})
     )
     answer = re.sub(r"\\(?:left|right)\b|\\[,;! ]", "", answer)
     if wrapped := re.fullmatch(r"\\(?:mathrm|text)\s*\{([^{}]+)\}", answer):
@@ -129,15 +126,7 @@ def _normalize(answer: str) -> tuple[str, str, str]:
     answer = re.sub(r"\\leq?(?![a-zA-Z])", "<=", answer)
     answer = re.sub(r"\\geq?(?![a-zA-Z])", ">=", answer)
     answer = re.sub(r"\^\{?\\circ\}?", "°", answer)
-    for old, new in (
-        (r"\%", "%"),
-        (r"\cdot", "*"),
-        (r"\times", "*"),
-        (r"\div", "/"),
-        (r"\{", "{"),
-        (r"\}", "}"),
-        ("**", "^"),
-    ):
+    for old, new in ((r"\%", "%"), (r"\cdot", "*"), (r"\times", "*"), (r"\div", "/"), (r"\{", "{"), (r"\}", "}"), ("**", "^")):
         answer = answer.replace(old, new)
     answer = answer.strip()
     assignment = re.match(r"([a-zA-Z])\s*=\s*(?!=)", answer)
@@ -239,11 +228,7 @@ class _Parser:
                 left = _BINARY[op](left, right)
             if left.is_Rational and max(int(left.p).bit_length(), int(left.q).bit_length()) > 4096:
                 raise ValueError("rational too large")
-        if (
-            left.has(sp.nan, sp.zoo, sp.oo, -sp.oo)
-            or left.is_finite is False
-            or left.is_real is False
-        ):
+        if left.has(sp.nan, sp.zoo, sp.oo, -sp.oo) or left.is_finite is False or left.is_real is False:
             raise ValueError("undefined or nonreal expression")
         return left
 

@@ -27,18 +27,24 @@ dist/
 *.pt
 *.pth
 
+# Private caches and run settings
+/models/
+/private/
+/holdout/
+/providers.yaml
+*.sqlite*
+*.log
+
 # Local inputs and credentials
 *.key
 *.pem
 *.p12
 *.jks
-*.sqlite*
 *.db
 *.jsonl
 *.parquet
 *.bin
 *.ckpt
-*.log
 *.bundle
 *.tar.gz
 *.zip

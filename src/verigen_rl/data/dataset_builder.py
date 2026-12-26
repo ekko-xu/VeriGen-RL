@@ -3,6 +3,7 @@
 import ast
 import json
 import keyword
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import sha256
@@ -27,9 +28,7 @@ class AnswerKey:
 
     def __post_init__(self) -> None:
         name = self.entry_point
-        if name is not None and (
-            not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name)
-        ):
+        if name is not None and (not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name)):
             raise ValueError("expected a Python function identifier")
 
 
@@ -95,11 +94,7 @@ def _source_rows(cache: Path, name: str, spec: _Source, offline: bool) -> tuple[
             raise ValueError(f"{name}: missing dataset revision")
         cache.mkdir(parents=True, exist_ok=True, mode=0o700)
         publish(path, _fetch(name, spec, revision))
-        identity = {
-            "repo": spec.repo,
-            "revision": revision,
-            "sha256": sha256(path.read_bytes()).hexdigest(),
-        }
+        identity = {"repo": spec.repo, "revision": revision, "sha256": sha256(path.read_bytes()).hexdigest()}
         publish(metadata, [json.dumps(identity, sort_keys=True)])
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
@@ -119,9 +114,7 @@ def _key(name: str, row: dict) -> AnswerKey:
         if not answer.strip():
             raise ValueError(f"{name}: empty reference")
         return AnswerKey(answer=answer.strip())
-    if not isinstance(row["test_list"], list) or not isinstance(
-        row.get("challenge_test_list") or [], list
-    ):
+    if not isinstance(row["test_list"], list) or not isinstance(row.get("challenge_test_list") or [], list):
         raise TypeError("MBPP tests must be lists")
     tests = tuple(row["test_list"])
     extra = tuple(row.get("challenge_test_list") or ())
@@ -132,31 +125,14 @@ def _key(name: str, row: dict) -> AnswerKey:
     entry = row.get("entry_point")
     if not entry:
         # Use the public interface name only, never the reference body or assertion arguments.
-        functions = {
-            m.name for m in ast.parse(row.get("code", "")).body if isinstance(m, ast.FunctionDef)
-        }
-        calls = [
-            n.func.id
-            for n in ast.walk(ast.parse(tests[0]))
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-        ]
-        entry = (
-            next((f for f in calls if f in functions), None)
-            if functions
-            else next(iter(calls), None)
-        )
+        functions = {m.name for m in ast.parse(row.get("code", "")).body if isinstance(m, ast.FunctionDef)}
+        calls = [n.func.id for n in ast.walk(ast.parse(tests[0])) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+        entry = next((f for f in calls if f in functions), None) if functions else next(iter(calls), None)
     setup = (row["test_setup_code"],) if (row.get("test_setup_code") or "").strip() else ()
-    return AnswerKey(
-        base_tests=setup + tests,
-        plus_tests=setup + extra,
-        entry_point=entry,
-        reference_code=row.get("code"),
-    )
+    return AnswerKey(base_tests=setup + tests, plus_tests=setup + extra, entry_point=entry, reference_code=row.get("code"))
 
 
-def _standard(
-    cache: Path, offline: bool, val_fraction: float, seed: int, exclude: frozenset[str]
-) -> DatasetBundle:
+def _standard(cache: Path, offline: bool, val_fraction: float, seed: int, exclude: frozenset[str]) -> DatasetBundle:
     staged, test, keys = [], [], {}
     excluded = set()
     val_families = set()
@@ -177,9 +153,7 @@ def _standard(
                     raise ValueError(f"{name}: missing task_id, cannot check family")
                 family = f"mbpp:{int(str(row['task_id']).split('/')[-1])}"
             held = name not in _TRAIN
-            if not held and (
-                hit := exclude.intersection((family, sha256(family.encode()).hexdigest()))
-            ):
+            if not held and (hit := exclude.intersection((family, sha256(family.encode()).hexdigest()))):
                 excluded.update(hit)
                 continue
             item = ProblemRecord(
@@ -199,9 +173,7 @@ def _standard(
                 try:
                     keys[pid] = _key(name, row)
                 except (SyntaxError, ValueError, KeyError, TypeError) as exc:
-                    raise ValueError(
-                        f"invalid private reference for {pid}, family={family}"
-                    ) from exc
+                    raise ValueError(f"invalid private reference for {pid}, family={family}") from exc
         if name in _TRAIN:
             if len(families) < 2:
                 raise ValueError(f"{name}: at least two usable families required")
@@ -212,9 +184,7 @@ def _standard(
         raise ValueError("unknown exclusion or attempt to remove a test-only family")
     train = tuple(r for r in staged if r.family_id not in val_families)
     val = tuple(
-        ProblemRecord.model_validate(r.model_dump() | {"split": "validation"})
-        for r in staged
-        if r.family_id in val_families
+        ProblemRecord.model_validate(r.model_dump() | {"split": "validation"}) for r in staged if r.family_id in val_families
     )
     return DatasetBundle(train, val, tuple(test), keys)
 
@@ -253,10 +223,17 @@ def build_dataset(
     if set(bundle.keys) != {p.problem_id for p in bundle.train + bundle.val}:
         raise ValueError("private keys must cover exactly the development pools")
     output.mkdir(parents=True, exist_ok=True)
-    audit = assert_zero_leakage(
-        bundle.train, bundle.val, bundle.test, audit_path=output / "split_audit.json"
+    audit = assert_zero_leakage(bundle.train, bundle.val, bundle.test, audit_path=output / "split_audit.json")
+    pinned = (
+        not fixture
+        and len(bundle.test) == 4442
+        and all(
+            (meta := cache / f"{name}.source.json").exists()
+            and re.fullmatch("[0-9a-f]{40}", json.loads(meta.read_bytes())["revision"])
+            for name in _SOURCES
+        )
     )
-    ensure_manifest(output, audit["fingerprint"], seed=seed)
+    ensure_manifest(output, audit["fingerprint"], seed=seed, pinned=pinned)
     for split, rows in (("train", bundle.train), ("val", bundle.val), ("test", bundle.test)):
         publish(output / f"{split}.jsonl", (r.model_dump_json() for r in rows))
     publish(output / "excluded_families.json", [json.dumps(sorted(exclude_families))])

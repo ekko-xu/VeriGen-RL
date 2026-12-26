@@ -8,13 +8,7 @@ import torch
 from peft import LoraConfig, TaskType, get_peft_model
 from safetensors.torch import load_file
 from torch import Tensor, nn
-from transformers import (
-    AutoModelForCausalLM,
-    Qwen2Config,
-    Qwen2ForCausalLM,
-    Qwen3Config,
-    Qwen3ForCausalLM,
-)
+from transformers import AutoModelForCausalLM, Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
 from verigen_rl.training.config import TrainConfig
 
@@ -24,11 +18,7 @@ from .scalar_orm import ScalarORM
 def state(model: nn.Module) -> dict[str, Tensor]:
     """Only the active LoRA, optional scalar head and calibration temperature."""
     names = {k for k, v in model.named_parameters() if v.requires_grad}
-    return {
-        k: v.detach().cpu().contiguous()
-        for k, v in model.state_dict().items()
-        if k in names or k == "temperature"
-    }
+    return {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items() if k in names or k == "temperature"}
 
 
 @torch.no_grad()
@@ -49,13 +39,7 @@ def hashes(model: nn.Module) -> dict[str, str]:
     digests = {}
     for name, p in model.named_parameters():
         part = (
-            "reference"
-            if ".reference." in name
-            else "lora"
-            if "lora_" in name
-            else "head"
-            if name.startswith("head.")
-            else "base"
+            "reference" if ".reference." in name else "lora" if "lora_" in name else "head" if name.startswith("head.") else "base"
         )
         if p.requires_grad != (part in ("lora", "head")):
             raise RuntimeError(f"unexpected trainability: {name}")
@@ -72,11 +56,7 @@ def build_model(cfg: TrainConfig, sft: Path | None = None) -> nn.Module:
     torch.manual_seed(cfg.seed)
     dtype = getattr(torch, cfg.dtype)
     if cfg.tiny:
-        cls, spec = (
-            (Qwen3ForCausalLM, Qwen3Config)
-            if cfg.model_id == "tiny-qwen3"
-            else (Qwen2ForCausalLM, Qwen2Config)
-        )
+        cls, spec = (Qwen3ForCausalLM, Qwen3Config) if cfg.model_id == "tiny-qwen3" else (Qwen2ForCausalLM, Qwen2Config)
         base = cls(
             spec(
                 head_dim=16,
@@ -95,11 +75,7 @@ def build_model(cfg: TrainConfig, sft: Path | None = None) -> nn.Module:
         ).to(dtype=dtype)
     else:
         base = AutoModelForCausalLM.from_pretrained(
-            cfg.model_path,
-            local_files_only=True,
-            trust_remote_code=False,
-            dtype=dtype,
-            attn_implementation="sdpa",
+            cfg.model_path, local_files_only=True, trust_remote_code=False, dtype=dtype, attn_implementation="sdpa"
         )
         if base.config.model_type != "qwen3":
             raise ValueError("expected a local Qwen3 checkpoint")
@@ -114,15 +90,7 @@ def build_model(cfg: TrainConfig, sft: Path | None = None) -> nn.Module:
         lora_alpha=cfg.alpha,
         lora_dropout=0.0,
         bias="none",
-        target_modules=[
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "up_proj",
-            "down_proj",
-            "gate_proj",
-        ],
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "up_proj", "down_proj", "gate_proj"],
         task_type=TaskType.CAUSAL_LM,
     )
     net = get_peft_model(base, lora)

@@ -29,9 +29,7 @@ __all__ = ["BalancedGroupSampler", "PoolItem", "build_candidate_pool", "hard_neg
 class PoolItem(BaseModel):
     """An outcome, including timeouts, before conversion to any binary training label."""
 
-    model_config = ConfigDict(
-        extra="forbid", frozen=True, strict=True, revalidate_instances="always"
-    )
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, revalidate_instances="always")
     problem: ProblemRecord
     candidate: CandidateSolution
     verdict: CodeVerdict
@@ -40,10 +38,7 @@ class PoolItem(BaseModel):
 
     @model_validator(mode="after")
     def check_lineage(self) -> Self:
-        if (
-            self.problem.problem_id != self.candidate.problem_id
-            or self.candidate.temperature is None
-        ):
+        if self.problem.problem_id != self.candidate.problem_id or self.candidate.temperature is None:
             raise ValueError("missing usage or mismatched problem")
         if (self.verdict == CodeVerdict.HARD_FAIL) != (self.hard_source is not None):
             raise ValueError("only hard failures have a hard source")
@@ -90,37 +85,23 @@ def _perturb(row: PoolItem, reference: str) -> PoolItem | None:
     """Edit one explicit arithmetic result and propagate it to an integer final box."""
     c = row.candidate
     step, box = _STEP.search(c.solution), _BOX.search(c.solution)
-    if (
-        not step
-        or not box
-        or step[4] != box[1]
-        or c.solution.count(r"\boxed") != 1
-        or _bad_step(c.solution)
-    ):
+    if not step or not box or step[4] != box[1] or c.solution.count(r"\boxed") != 1 or _bad_step(c.solution):
         return None
     value = str(int(step[4]) + 1)
-    text = (
-        c.solution[: step.start(4)] + value + c.solution[step.end(4) : box.start(1)] + value + "}"
-    )
+    text = c.solution[: step.start(4)] + value + c.solution[step.end(4) : box.start(1)] + value + "}"
     if verify_math(text, reference) or not _bad_step(text):
         return None
     # Usage belongs to the original call. No additional model tokens were consumed.
-    new = CandidateSolution(
-        **(c.model_dump() | {"solution": text, "candidate_id": digest([c.candidate_id, text])})
-    )
+    new = CandidateSolution(**(c.model_dump() | {"solution": text, "candidate_id": digest([c.candidate_id, text])}))
     return PoolItem(
-        problem=row.problem,
-        candidate=new,
-        verdict=CodeVerdict.HARD_FAIL,
-        hard_source="perturbed_hard",
-        parent_id=c.candidate_id,
+        problem=row.problem, candidate=new, verdict=CodeVerdict.HARD_FAIL, hard_source="perturbed_hard", parent_id=c.candidate_id
     )
 
 
 def hard_negative_stratify(
-    rows: Sequence[PoolItem], *, keys: dict[str, AnswerKey] | None = None, max_perturbed: int = 0
+    rows: Sequence[PoolItem], *, keys: dict[str, AnswerKey] | None = None, max_perturbed: int = 0, held_out: bool = False
 ) -> list[PoolItem]:
-    """Compute medians per split and majority per problem. No held-out statistics."""
+    """Compute medians per split and majority per problem. Held-out mode is isolated and never perturbs."""
     if type(max_perturbed) is not int or max_perturbed < 0 or (max_perturbed and not keys):
         raise ValueError("a nonnegative perturbation budget and private train keys are required")
     rows = [PoolItem.model_validate(r) for r in rows]
@@ -130,7 +111,7 @@ def hard_negative_stratify(
         p, c = row.problem, row.candidate
         if problems.setdefault(p.problem_id, p) != p:
             raise ValueError("same problem ID with inconsistent records or splits")
-        if p.split == "test" or row.parent_id is not None or c.candidate_id in answers:
+        if (p.split == "test") != held_out or row.parent_id is not None or c.candidate_id in answers:
             raise ValueError("expected unique natural development samples")
         answers[c.candidate_id] = None
         if p.domain == "math" and row.verdict != CodeVerdict.TIMEOUT:
@@ -151,9 +132,7 @@ def hard_negative_stratify(
                 and (box := _BOX.search(c.solution)) is not None
                 and box[1].strip() == extract_answer(c.solution)
                 and len(c.solution.strip()) >= thresholds[p.split]
-                and (
-                    votes[p.problem_id, answer] * 2 > totals[p.problem_id] or _bad_step(c.solution)
-                )
+                and (votes[p.problem_id, answer] * 2 > totals[p.problem_id] or _bad_step(c.solution))
             )
             row = PoolItem(
                 problem=p,
@@ -176,7 +155,12 @@ def hard_negative_stratify(
 
 
 def _grade(problem: ProblemRecord, key: AnswerKey, solution: str, timeout: float) -> CodeVerdict:
-    if problem.domain == "math":
+    return grade_solution(problem.domain, key, solution, timeout)
+
+
+def grade_solution(domain: str, key: AnswerKey, solution: str, timeout: float) -> CodeVerdict:
+    """Grade candidates and revisions under exactly the same decoder and sandbox."""
+    if domain == "math":
         if not key.answer:
             raise ValueError("missing mathematical reference")
         try:
@@ -184,15 +168,13 @@ def _grade(problem: ProblemRecord, key: AnswerKey, solution: str, timeout: float
         except TimeoutError:
             return CodeVerdict.TIMEOUT
         return CodeVerdict.PASS if passed else CodeVerdict.EASY_FAIL
+    if domain != "code":
+        raise ValueError("unknown domain")
     wrapped = re.fullmatch(r"```(?:python|py)?\s*\n(.*?)\n```", solution.strip(), re.DOTALL)
-    return verify_code(
-        wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout
-    )
+    return verify_code(wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout)
 
 
-async def _check_references(
-    bundle: DatasetBundle, log: Ledger, root: Path, timeout: float, concurrency: int
-) -> None:
+async def _check_references(bundle: DatasetBundle, log: Ledger, root: Path, timeout: float, concurrency: int) -> None:
     """Reject unsupported golds before spending any generation budget."""
 
     async def check(p: ProblemRecord) -> str | None:
@@ -204,10 +186,7 @@ async def _check_references(
             return None  # Synthetic assertion pairs have no private reference program.
         reference = key.answer if p.domain == "math" else key.reference_code
         try:
-            ok = (
-                reference
-                and await asyncio.to_thread(_grade, p, key, reference, timeout) == CodeVerdict.PASS
-            )
+            ok = reference and await asyncio.to_thread(_grade, p, key, reference, timeout) == CodeVerdict.PASS
         except ValueError:
             ok = False
         if not ok:
@@ -236,16 +215,15 @@ async def build_candidate_pool(
 ) -> list[PoolItem]:
     """Generate on train/dev only. A changed pool, model, key or decoding spec requires a new run."""
     root = Path(output_dir)
+    from .generators import OpenAICompatibleGenerator, TransformersGenerator
+
     run = checked_run(bundle, root)
+    if run.mode == "benchmark" and any(type(g) not in (OpenAICompatibleGenerator, TransformersGenerator) for g in generators):
+        raise ValueError("cannot mix synthetic providers into a pinned dataset")
     ids = {m.generator_id for m in generators}
     if not ids or len(ids) != len(generators) or ids & held_out_generators:
         raise ValueError("duplicate, absent or held-out generator")
-    if (
-        type(samples_per_generator) is not int
-        or samples_per_generator < 1
-        or type(seed) is not int
-        or not 0 <= seed < 2**32
-    ):
+    if type(samples_per_generator) is not int or samples_per_generator < 1 or type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("invalid sample count or seed")
     if (
         type(max_perturbed) is not int
@@ -312,15 +290,8 @@ async def build_candidate_pool(
 
         tasks = ((p, g, i) for p in data for g in generators for i in range(samples_per_generator))
         natural = await bounded(tasks, one, concurrency)
-        pool = await asyncio.to_thread(
-            hard_negative_stratify, natural, keys=bundle.keys, max_perturbed=max_perturbed
-        )
-        receipt = encoded(
-            {
-                "count": len(pool),
-                "sha256": digest([digest(r.model_dump(mode="json")) for r in pool]),
-            }
-        )
+        pool = await asyncio.to_thread(hard_negative_stratify, natural, keys=bundle.keys, max_perturbed=max_perturbed)
+        receipt = encoded({"count": len(pool), "sha256": digest([digest(r.model_dump(mode="json")) for r in pool])})
         if previous := log.read("complete"):
             if receipt != previous:
                 raise ValueError("candidate pool differs from the previous run")
