@@ -1,0 +1,331 @@
+"""Audited asynchronous generation, independent verification and hard-negative mining."""
+
+import asyncio
+import math
+import re
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from statistics import median
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from verigen_rl.schemas import CandidateSolution, ProblemRecord
+from verigen_rl.verifiers import CodeVerdict, extract_answer, verify_code, verify_math
+
+from ._ledger import Ledger, bounded, checked_run, digest, encoded, journal, publish, settings
+from .balanced import BalancedGroupSampler
+from .dataset_builder import AnswerKey, DatasetBundle
+from .generators import Generator
+from .leakage_guard import normalize_text
+
+__all__ = ["BalancedGroupSampler", "PoolItem", "build_candidate_pool", "hard_negative_stratify"]
+
+
+class PoolItem(BaseModel):
+    """An outcome, including timeouts, before conversion to any binary training label."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, revalidate_instances="always"
+    )
+    problem: ProblemRecord
+    candidate: CandidateSolution
+    verdict: CodeVerdict
+    hard_source: Literal["natural_hard", "perturbed_hard"] | None = None
+    parent_id: str | None = None
+
+    @model_validator(mode="after")
+    def check_lineage(self) -> Self:
+        if (
+            self.problem.problem_id != self.candidate.problem_id
+            or self.candidate.temperature is None
+        ):
+            raise ValueError("missing usage or mismatched problem")
+        if (self.verdict == CodeVerdict.HARD_FAIL) != (self.hard_source is not None):
+            raise ValueError("only hard failures have a hard source")
+        if (self.parent_id is not None) != (self.hard_source == "perturbed_hard"):
+            raise ValueError("a perturbed example requires its natural parent")
+        if self.parent_id is not None and (
+            self.problem.split != "train"
+            or self.problem.domain != "math"
+            or not self.parent_id
+            or self.parent_id == self.candidate.candidate_id
+        ):
+            raise ValueError("perturb only natural training math solutions")
+        return self
+
+
+_STEP = re.compile(
+    r"(?m)^(?:Step \d+:[ \t]*)?(-?\d{1,12})[ \t]*([+*\-])[ \t]*"
+    r"(-?\d{1,12})[ \t]*=[ \t]*(-?\d{1,24})[. \t]*$"
+)
+_BOX = re.compile(r"\\boxed\{(.+)\}\s*$")
+
+
+def _bad_step(text: str) -> bool:
+    for a, op, b, c in _STEP.findall(text):
+        x, y = int(a), int(b)
+        if {"+": x + y, "-": x - y, "*": x * y}[op] != int(c):
+            return True
+    return False
+
+
+def _answer(text: str) -> str | None:
+    value = extract_answer(text)
+    if value is None:
+        return None
+    if not re.fullmatch(r"[+\-0-9./]+", value):
+        return normalize_text(value)
+    try:
+        return str(Fraction(value))
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _perturb(row: PoolItem, reference: str) -> PoolItem | None:
+    """Edit one explicit arithmetic result and propagate it to an integer final box."""
+    c = row.candidate
+    step, box = _STEP.search(c.solution), _BOX.search(c.solution)
+    if (
+        not step
+        or not box
+        or step[4] != box[1]
+        or c.solution.count(r"\boxed") != 1
+        or _bad_step(c.solution)
+    ):
+        return None
+    value = str(int(step[4]) + 1)
+    text = (
+        c.solution[: step.start(4)] + value + c.solution[step.end(4) : box.start(1)] + value + "}"
+    )
+    if verify_math(text, reference) or not _bad_step(text):
+        return None
+    # Usage belongs to the original call. No additional model tokens were consumed.
+    new = CandidateSolution(
+        **(c.model_dump() | {"solution": text, "candidate_id": digest([c.candidate_id, text])})
+    )
+    return PoolItem(
+        problem=row.problem,
+        candidate=new,
+        verdict=CodeVerdict.HARD_FAIL,
+        hard_source="perturbed_hard",
+        parent_id=c.candidate_id,
+    )
+
+
+def hard_negative_stratify(
+    rows: Sequence[PoolItem], *, keys: dict[str, AnswerKey] | None = None, max_perturbed: int = 0
+) -> list[PoolItem]:
+    """Compute medians per split and majority per problem. No held-out statistics."""
+    if type(max_perturbed) is not int or max_perturbed < 0 or (max_perturbed and not keys):
+        raise ValueError("a nonnegative perturbation budget and private train keys are required")
+    rows = [PoolItem.model_validate(r) for r in rows]
+    problems = {}
+    lengths, totals, votes, answers = {}, Counter(), Counter(), {}
+    for row in rows:
+        p, c = row.problem, row.candidate
+        if problems.setdefault(p.problem_id, p) != p:
+            raise ValueError("same problem ID with inconsistent records or splits")
+        if p.split == "test" or row.parent_id is not None or c.candidate_id in answers:
+            raise ValueError("expected unique natural development samples")
+        answers[c.candidate_id] = None
+        if p.domain == "math" and row.verdict != CodeVerdict.TIMEOUT:
+            lengths.setdefault(p.split, []).append(len(c.solution.strip()))
+            totals[p.problem_id] += 1
+            if row.verdict != CodeVerdict.PASS and (answer := _answer(c.solution)):
+                answers[c.candidate_id] = answer
+                votes[p.problem_id, answer] += 1
+    thresholds = {s: median(values) for s, values in lengths.items()}
+    result, extra = [], []
+    for row in rows:
+        c, p = row.candidate, row.problem
+        if p.domain == "math" and row.verdict in (CodeVerdict.EASY_FAIL, CodeVerdict.HARD_FAIL):
+            answer = answers[c.candidate_id]
+            hard = (
+                answer is not None
+                and c.solution.count(r"\boxed") == 1
+                and (box := _BOX.search(c.solution)) is not None
+                and box[1].strip() == extract_answer(c.solution)
+                and len(c.solution.strip()) >= thresholds[p.split]
+                and (
+                    votes[p.problem_id, answer] * 2 > totals[p.problem_id] or _bad_step(c.solution)
+                )
+            )
+            row = PoolItem(
+                problem=p,
+                candidate=c,
+                verdict=CodeVerdict.HARD_FAIL if hard else CodeVerdict.EASY_FAIL,
+                hard_source="natural_hard" if hard else None,
+            )
+        result.append(row)
+        if (
+            keys
+            and len(extra) < max_perturbed
+            and p.split == "train"
+            and p.domain == "math"
+            and row.verdict == CodeVerdict.PASS
+            and (reference := keys[p.problem_id].answer)
+            and (child := _perturb(row, reference))
+        ):
+            extra.append(child)
+    return result + extra
+
+
+def _grade(problem: ProblemRecord, key: AnswerKey, solution: str, timeout: float) -> CodeVerdict:
+    if problem.domain == "math":
+        if not key.answer:
+            raise ValueError("missing mathematical reference")
+        try:
+            passed = verify_math(solution, key.answer, timeout=timeout)
+        except TimeoutError:
+            return CodeVerdict.TIMEOUT
+        return CodeVerdict.PASS if passed else CodeVerdict.EASY_FAIL
+    wrapped = re.fullmatch(r"```(?:python|py)?\s*\n(.*?)\n```", solution.strip(), re.DOTALL)
+    return verify_code(
+        wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout
+    )
+
+
+async def _check_references(
+    bundle: DatasetBundle, log: Ledger, root: Path, timeout: float, concurrency: int
+) -> None:
+    """Reject unsupported golds before spending any generation budget."""
+
+    async def check(p: ProblemRecord) -> str | None:
+        key = bundle.keys[p.problem_id]
+        cache_id = "reference:" + p.problem_id
+        if log.read(cache_id) == "PASS":
+            return None
+        if p.domain == "code" and not key.reference_code and p.dataset != "MBPP":
+            return None  # Synthetic assertion pairs have no private reference program.
+        reference = key.answer if p.domain == "math" else key.reference_code
+        try:
+            ok = (
+                reference
+                and await asyncio.to_thread(_grade, p, key, reference, timeout) == CodeVerdict.PASS
+            )
+        except ValueError:
+            ok = False
+        if not ok:
+            return sha256(p.family_id.encode()).hexdigest()
+        log.commit(cache_id, "PASS")
+        return None
+
+    results = await bounded(bundle.train + bundle.val, check, concurrency)
+    bad = sorted({x for x in results if x})
+    publish(root / "reference_audit.json", [encoded({"blocked_family_sha256": bad})])
+    if bad:
+        raise ValueError(f"{len(bad)} unsupported reference families; review reference_audit.json")
+
+
+async def build_candidate_pool(
+    bundle: DatasetBundle,
+    generators: Sequence[Generator],
+    output_dir: Path,
+    *,
+    samples_per_generator: int = 5,
+    seed: int = 0,
+    concurrency: int = 4,
+    timeout: float = 3.0,
+    max_perturbed: int = 0,
+    held_out_generators: frozenset[str] = frozenset(),
+) -> list[PoolItem]:
+    """Generate on train/dev only. A changed pool, model, key or decoding spec requires a new run."""
+    root = Path(output_dir)
+    run = checked_run(bundle, root)
+    ids = {m.generator_id for m in generators}
+    if not ids or len(ids) != len(generators) or ids & held_out_generators:
+        raise ValueError("duplicate, absent or held-out generator")
+    if (
+        type(samples_per_generator) is not int
+        or samples_per_generator < 1
+        or type(seed) is not int
+        or not 0 <= seed < 2**32
+    ):
+        raise ValueError("invalid sample count or seed")
+    if (
+        type(max_perturbed) is not int
+        or max_perturbed < 0
+        or type(timeout) not in (int, float)
+        or not math.isfinite(timeout)
+        or not 0 < timeout <= 3600
+    ):
+        raise ValueError("invalid perturbation budget or timeout")
+    data = bundle.train + bundle.val
+    if set(bundle.keys) != {p.problem_id for p in data}:
+        raise ValueError("expected train and validation keys only")
+    spec = {
+        "version": 1,
+        "run_id": run.run_id,
+        "data": run.data_sha256,
+        "models": [settings(m) for m in generators],
+        "keys": digest({k: asdict(v) for k, v in bundle.keys.items()}),
+        "n": samples_per_generator,
+        "seed": seed,
+        "timeout": timeout,
+        "max_perturbed": max_perturbed,
+        "held_out": sorted(held_out_generators),
+    }
+    with journal(root, "pool", spec) as log:
+        await _check_references(bundle, log, root, timeout, concurrency)
+
+        async def one(job: tuple[ProblemRecord, Generator, int]) -> PoolItem:
+            p, model, i = job
+            key = bundle.keys[p.problem_id]
+            prompt = p.prompt
+            if p.domain == "math":
+                prompt += "\nShow your work, then give the final answer in \\boxed{...}."
+            else:
+                if key.entry_point:
+                    prompt += "\nEntry point: " + key.entry_point
+                prompt += "\nReturn only executable Python source."
+            sample_seed = (seed + i) % 2**32
+            cid = digest([p.problem_id, prompt, sample_seed, i, settings(model)])
+            if saved := log.read(cid):
+                return PoolItem.model_validate_json(saved)
+            response = await log.call(cid, model, prompt, sample_seed)
+            candidate = CandidateSolution(
+                candidate_id=cid,
+                problem_id=p.problem_id,
+                generator_id=model.generator_id,
+                generator_revision=model.revision,
+                temperature=model.temperature,
+                seed=sample_seed,
+                sample_index=i,
+                solution=response.text,
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
+            )
+            verdict = await asyncio.to_thread(_grade, p, key, response.text, timeout)
+            item = PoolItem(
+                problem=p,
+                candidate=candidate,
+                verdict=verdict,
+                hard_source="natural_hard" if verdict == CodeVerdict.HARD_FAIL else None,
+            )
+            log.commit(cid, item.model_dump_json())
+            return item
+
+        tasks = ((p, g, i) for p in data for g in generators for i in range(samples_per_generator))
+        natural = await bounded(tasks, one, concurrency)
+        pool = await asyncio.to_thread(
+            hard_negative_stratify, natural, keys=bundle.keys, max_perturbed=max_perturbed
+        )
+        receipt = encoded(
+            {
+                "count": len(pool),
+                "sha256": digest([digest(r.model_dump(mode="json")) for r in pool]),
+            }
+        )
+        if previous := log.read("complete"):
+            if receipt != previous:
+                raise ValueError("candidate pool differs from the previous run")
+        else:
+            log.commit("complete", receipt)
+        publish(root / "candidates.jsonl", (r.model_dump_json() for r in pool))
+        publish(root / "pool_receipt.json", [receipt])
+        return pool

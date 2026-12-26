@@ -1,0 +1,73 @@
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[project]
+name = "verigen-rl"
+version = "0.3.0"
+description = "Audited candidate pools, deterministic verifiers and calibrated generative rewards"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "datasets>=4.0,<5",
+    "httpx>=0.27,<1",
+    "pydantic>=2.12,<3",
+    "pyyaml>=6.0,<7",
+    "safetensors>=0.5,<1",
+    "psutil>=6,<8",
+    "sympy>=1.13.3,<2",
+    "torch>=2.8,<2.12; sys_platform == 'darwin'",
+    "transformers>=4.57.3,<5",
+    "peft>=0.17,<0.19; sys_platform == 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "hypothesis>=6.120,<7",
+    "pytest>=8.4,<10",
+    "jsonschema>=4.23,<5",
+    "ruff>=0.12,<1",
+]
+# macOS has a single native wheel. Linux users choose a CPU or CUDA build.
+cpu = [
+    "torch>=2.8,<2.12; sys_platform == 'linux'",
+    "peft>=0.17,<0.19; sys_platform == 'linux'",
+]
+gpu = [
+    "peft>=0.17,<0.19; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch>=2.8,<2.12; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "bitsandbytes>=0.48,<0.52; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv]
+conflicts = [[{ extra = "gpu" }, { extra = "cpu" }]]
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'", extra = "cpu" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux'", extra = "gpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["I", "SIM"]

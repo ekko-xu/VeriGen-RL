@@ -1,0 +1,558 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VeriGen-RL records v0.3",
+  "$defs": {
+    "CandidateSolution": {
+      "additionalProperties": false,
+      "description": "One generator sample, without any verifier verdict or answer key.",
+      "properties": {
+        "candidate_id": {
+          "pattern": "^\\S+$",
+          "title": "Candidate Id",
+          "type": "string"
+        },
+        "problem_id": {
+          "pattern": "^\\S+$",
+          "title": "Problem Id",
+          "type": "string"
+        },
+        "generator_id": {
+          "pattern": "^\\S+$",
+          "title": "Generator Id",
+          "type": "string"
+        },
+        "generator_revision": {
+          "pattern": "^\\S+$",
+          "title": "Generator Revision",
+          "type": "string"
+        },
+        "seed": {
+          "exclusiveMaximum": 4294967296,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "sample_index": {
+          "minimum": 0,
+          "title": "Sample Index",
+          "type": "integer"
+        },
+        "solution": {
+          "pattern": "\\S",
+          "title": "Solution",
+          "type": "string"
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature"
+        },
+        "prompt_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Tokens"
+        },
+        "completion_tokens": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completion Tokens"
+        }
+      },
+      "required": [
+        "candidate_id",
+        "problem_id",
+        "generator_id",
+        "generator_revision",
+        "seed",
+        "sample_index",
+        "solution"
+      ],
+      "title": "CandidateSolution",
+      "type": "object"
+    },
+    "GenRMOutput": {
+      "additionalProperties": false,
+      "description": "A parsed critique with P(PASS | question, solution), even on FAIL.",
+      "else": {
+        "properties": {
+          "confidence": {
+            "exclusiveMaximum": 0.5
+          },
+          "first_error_step": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "verdict": {
+            "const": "PASS"
+          }
+        }
+      },
+      "properties": {
+        "critique": {
+          "maxLength": 16384,
+          "minLength": 15,
+          "pattern": "\\S",
+          "title": "Critique",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "first_error_step": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "const": "NONE",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Error Step"
+        }
+      },
+      "required": [
+        "critique",
+        "verdict",
+        "confidence"
+      ],
+      "then": {
+        "properties": {
+          "confidence": {
+            "minimum": 0.5
+          },
+          "first_error_step": {
+            "enum": [
+              null,
+              "NONE"
+            ]
+          }
+        }
+      },
+      "title": "GenRMOutput",
+      "type": "object"
+    },
+    "ProblemRecord": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "dataset": {
+                "const": "MATH-500"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "split": {
+                "const": "test"
+              },
+              "domain": {
+                "const": "math"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dataset": {
+                "const": "HumanEval+"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "split": {
+                "const": "test"
+              },
+              "domain": {
+                "const": "code"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dataset": {
+                "const": "MBPP+"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "split": {
+                "const": "test"
+              },
+              "domain": {
+                "const": "code"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "dataset": {
+                "const": "ProcessBench"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "split": {
+                "const": "test"
+              },
+              "domain": {
+                "const": "math"
+              }
+            }
+          }
+        }
+      ],
+      "description": "A public question. The family is the minimum unit of split assignment.",
+      "properties": {
+        "problem_id": {
+          "pattern": "^\\S+$",
+          "title": "Problem Id",
+          "type": "string"
+        },
+        "family_id": {
+          "pattern": "^\\S+$",
+          "title": "Family Id",
+          "type": "string"
+        },
+        "dataset": {
+          "pattern": "^\\S+$",
+          "title": "Dataset",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^\\S+$",
+          "title": "Revision",
+          "type": "string"
+        },
+        "domain": {
+          "enum": [
+            "math",
+            "code"
+          ],
+          "title": "Domain",
+          "type": "string"
+        },
+        "split": {
+          "enum": [
+            "train",
+            "validation",
+            "test"
+          ],
+          "title": "Split",
+          "type": "string"
+        },
+        "prompt": {
+          "pattern": "\\S",
+          "title": "Prompt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "problem_id",
+        "family_id",
+        "dataset",
+        "revision",
+        "domain",
+        "split",
+        "prompt"
+      ],
+      "title": "ProblemRecord",
+      "type": "object"
+    },
+    "RunManifest": {
+      "additionalProperties": false,
+      "description": "Provenance for local checks. This schema cannot represent a formal result.",
+      "properties": {
+        "schema_version": {
+          "const": "0.3",
+          "default": "0.3",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "mode": {
+          "const": "synthetic_smoke",
+          "default": "synthetic_smoke",
+          "title": "Mode",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^\\S+$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "arm": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Arm",
+          "type": "integer"
+        },
+        "device": {
+          "enum": [
+            "cpu",
+            "cuda"
+          ],
+          "title": "Device",
+          "type": "string"
+        },
+        "model_id": {
+          "pattern": "^\\S+$",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_revision": {
+          "pattern": "^\\S+$",
+          "title": "Model Revision",
+          "type": "string"
+        },
+        "seed": {
+          "exclusiveMaximum": 4294967296,
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "config_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Config Sha256",
+          "type": "string"
+        },
+        "data_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Data Sha256",
+          "type": "string"
+        },
+        "git_commit": {
+          "anyOf": [
+            {
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Git Commit"
+        }
+      },
+      "required": [
+        "schema_version",
+        "mode",
+        "run_id",
+        "created_at",
+        "arm",
+        "device",
+        "model_id",
+        "model_revision",
+        "seed",
+        "config_sha256",
+        "data_sha256",
+        "git_commit"
+      ],
+      "title": "RunManifest",
+      "type": "object"
+    },
+    "VerifiedTrace": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "hard_negative": {
+                "const": true
+              }
+            },
+            "required": [
+              "hard_negative"
+            ]
+          },
+          "then": {
+            "properties": {
+              "label": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "output": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "output"
+            ]
+          },
+          "then": {
+            "properties": {
+              "format_error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ],
+      "description": "An independently verified candidate, optionally paired with one judge attempt.",
+      "properties": {
+        "trace_id": {
+          "pattern": "^\\S+$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^\\S+$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "problem": {
+          "$ref": "#/$defs/ProblemRecord"
+        },
+        "candidate": {
+          "$ref": "#/$defs/CandidateSolution"
+        },
+        "verifier_id": {
+          "pattern": "^\\S+$",
+          "title": "Verifier Id",
+          "type": "string"
+        },
+        "verifier_revision": {
+          "pattern": "^\\S+$",
+          "title": "Verifier Revision",
+          "type": "string"
+        },
+        "evidence_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Evidence Sha256",
+          "type": "string"
+        },
+        "label": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Label",
+          "type": "integer"
+        },
+        "hard_negative": {
+          "default": false,
+          "title": "Hard Negative",
+          "type": "boolean"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenRMOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "format_error": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format Error"
+        }
+      },
+      "required": [
+        "trace_id",
+        "run_id",
+        "problem",
+        "candidate",
+        "verifier_id",
+        "verifier_revision",
+        "evidence_sha256",
+        "label"
+      ],
+      "title": "VerifiedTrace",
+      "type": "object"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ProblemRecord"
+    },
+    {
+      "$ref": "#/$defs/CandidateSolution"
+    },
+    {
+      "$ref": "#/$defs/GenRMOutput"
+    },
+    {
+      "$ref": "#/$defs/VerifiedTrace"
+    },
+    {
+      "$ref": "#/$defs/RunManifest"
+    }
+  ]
+}
