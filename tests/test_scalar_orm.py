@@ -30,9 +30,7 @@ def make_orm(qwen3: bool = False) -> ScalarORM:
         )
         if qwen3:
             model.bfloat16()
-        lora = LoraConfig(
-            task_type="CAUSAL_LM", r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"]
-        )
+        lora = LoraConfig(task_type="CAUSAL_LM", r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"])
         return ScalarORM(get_peft_model(model, lora))
 
 
@@ -88,9 +86,7 @@ def test_temperature_analytic_optimum_and_state_roundtrip() -> None:
     restored = make_orm().eval()
     restored.load_state_dict(model.state_dict())
     torch.testing.assert_close(restored.temperature, model.temperature)
-    torch.testing.assert_close(
-        restored.probabilities(restored(ids, mask)), model.probabilities(raw)
-    )
+    torch.testing.assert_close(restored.probabilities(restored(ids, mask)), model.probabilities(raw))
 
 
 @pytest.mark.parametrize("x,y,temp", [(0.0, 1, 1.0), (1.0, 1, 0.01), (1.0, 0, 100.0)])

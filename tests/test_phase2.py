@@ -37,10 +37,7 @@ def test_crash_restart_replay_and_injected_leaks(tmp_path: Path) -> None:
         return (tmp_path / f"{name}.jsonl").read_bytes().splitlines()
 
     pool = [PoolItem.model_validate_json(raw) for raw in lines("candidates")]
-    assert Counter(r.candidate.generator_id for r in pool if not r.parent_id) == {
-        "mock-a": 100,
-        "mock-b": 100,
-    }
+    assert Counter(r.candidate.generator_id for r in pool if not r.parent_id) == {"mock-a": 100, "mock-b": 100}
     assert all(
         r.candidate.completion_tokens > 0
         and r.candidate.prompt_tokens > 0
@@ -48,9 +45,7 @@ def test_crash_restart_replay_and_injected_leaks(tmp_path: Path) -> None:
         and r.problem.split != "test"
         for r in pool
     )
-    train = {
-        r.candidate.candidate_id: r for r in pool if r.problem.split == "train" and not r.parent_id
-    }
+    train = {r.candidate.candidate_id: r for r in pool if r.problem.split == "train" and not r.parent_id}
     attempts = {a["trace_id"]: a for a in map(json.loads, lines("distill_attempts"))}
     assert len(attempts) == len(train) == 160
     assert {a["candidate_id"] for a in attempts.values()} == train.keys()
@@ -85,10 +80,7 @@ def test_crash_restart_replay_and_injected_leaks(tmp_path: Path) -> None:
 
 
 def xml(text: str) -> str:
-    return (
-        f"<verification><critique>{text}</critique><verdict>PASS</verdict>"
-        "<confidence>0.7</confidence></verification>"
-    )
+    return f"<verification><critique>{text}</critique><verdict>PASS</verdict><confidence>0.7</confidence></verification>"
 
 
 @pytest.mark.parametrize(
@@ -117,9 +109,7 @@ def test_verdict_is_not_the_teacher_label() -> None:
     assert _screen(xml("This solution is correct."), 1)[1] == "template"
 
 
-@pytest.mark.parametrize(
-    "kind", ["held_out", "duplicate", "tamper", "stale", "keys", "unsupported", "code"]
-)
+@pytest.mark.parametrize("kind", ["held_out", "duplicate", "tamper", "stale", "keys", "unsupported", "code"])
 def test_block_before_generation(tmp_path: Path, kind: str) -> None:
     b = build_dataset(tmp_path, fixture=True)
     model = FixtureGenerator("a")
@@ -139,12 +129,7 @@ def test_block_before_generation(tmp_path: Path, kind: str) -> None:
         b.keys[pid] = replace(b.keys[pid], reference_code="def magnitude(x): return x")
     with pytest.raises(ValueError):
         asyncio.run(
-            build_candidate_pool(
-                b,
-                models,
-                tmp_path,
-                held_out_generators=frozenset({"a" if kind == "held_out" else "ood"}),
-            )
+            build_candidate_pool(b, models, tmp_path, held_out_generators=frozenset({"a" if kind == "held_out" else "ood"}))
         )
     assert model.calls == 0
     if kind in {"code", "unsupported"}:
@@ -163,9 +148,7 @@ def test_pool_membership_teacher_and_configuration_cannot_drift(tmp_path: Path) 
     assert model.calls == 20
     teacher = FixtureTeacher()
     first = rows[0]
-    altered = first.model_copy(
-        update={"candidate": first.candidate.model_copy(update={"solution": "123"})}
-    )
+    altered = first.model_copy(update={"candidate": first.candidate.model_copy(update={"solution": "123"})})
     for bad in ([], [first, first], [rows[-1]], [altered]):
         with pytest.raises(ValueError):
             asyncio.run(distill_sft(b, bad, teacher, tmp_path))
@@ -186,17 +169,13 @@ def test_pool_membership_teacher_and_configuration_cannot_drift(tmp_path: Path) 
 class RepeatingTeacher(FixtureTeacher):
     async def generate(self, prompt: str, *, seed: int) -> Generation:
         self.calls += 1
-        return Generation(
-            xml(f"Multiplication accounts for all {seed} positions on this grid."), 7, 11
-        )
+        return Generation(xml(f"Multiplication accounts for all {seed} positions on this grid."), 7, 11)
 
 
 @pytest.mark.parametrize("families,reason", [(1, "extra_attempt"), (2, "template")])
 def test_attempts_and_cross_question_templates(tmp_path: Path, families: int, reason: str) -> None:
     b = build_dataset(tmp_path, fixture=True)
-    pool = asyncio.run(
-        build_candidate_pool(b, [FixtureGenerator("a")], tmp_path, samples_per_generator=1)
-    )
+    pool = asyncio.run(build_candidate_pool(b, [FixtureGenerator("a")], tmp_path, samples_per_generator=1))
     teacher = RepeatingTeacher()
     rows = pool[:families]
     for order in (rows, rows[::-1]):

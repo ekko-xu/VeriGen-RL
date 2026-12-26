@@ -119,9 +119,7 @@ def test_hf_local_no_grammar_records_failure_and_detects_base_change(exports, tm
     tok = PreTrainedTokenizerFast(tokenizer_object=raw, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>")
     tok.chat_template = "{{messages[0]['content']}} "
     tok.save_pretrained(snap)
-    cfg = TrainConfig.read(
-        CONFIGS / "4090" / "arm0.yaml", device="cpu", model_path=str(snap), max_seq_len=256, max_new_tokens=5
-    )
+    cfg = TrainConfig.read(CONFIGS / "4090" / "arm0.yaml", device="cpu", model_path=str(snap), max_seq_len=256, max_new_tokens=5)
     run(cfg, exports / "inputs", tmp_path / "arm0")
     judge = Judge(tmp_path / "arm0", model_path=snap)
     assert not judge.codec.grammar and judge.run.mode == "synthetic_smoke"

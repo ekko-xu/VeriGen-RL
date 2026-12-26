@@ -87,10 +87,7 @@ def test_native_snapshots_keep_answers_private(
         raw = (out / f"{split}.jsonl").read_bytes()
         assert tuple(ProblemRecord.model_validate_json(row) for row in raw.splitlines()) == records
         assert not any(x in raw for x in (b"private", b"not public", b"secret", b"assert fn"))
-        assert (
-            sha256(raw).hexdigest()
-            == audit["input_sha256"][{"val": "validation"}.get(split, split)]
-        )
+        assert sha256(raw).hexdigest() == audit["input_sha256"][{"val": "validation"}.get(split, split)]
     assert audit["overlap"] == 0
 
 
@@ -114,9 +111,7 @@ def test_shared_family_is_never_split(tmp_path: Path, sources: dict[str, list[di
 
 
 @pytest.mark.parametrize("kind", ["exact", "family"])
-def test_overlap_stops_publication_until_reviewed(
-    tmp_path: Path, sources: dict[str, list[dict]], kind: str
-) -> None:
+def test_overlap_stops_publication_until_reviewed(tmp_path: Path, sources: dict[str, list[dict]], kind: str) -> None:
     if kind == "exact":
         sources["GSM8K"][0]["question"] = sources["MATH-500"][0]["problem"]
     else:
@@ -133,9 +128,7 @@ def test_overlap_stops_publication_until_reviewed(
     assert json.loads((out / "excluded_families.json").read_bytes()) == sorted(blocked)
 
 
-def test_invalid_or_missing_inputs_never_relax_audit(
-    tmp_path: Path, sources: dict[str, list[dict]]
-) -> None:
+def test_invalid_or_missing_inputs_never_relax_audit(tmp_path: Path, sources: dict[str, list[dict]]) -> None:
     out = tmp_path / "out"
     cache = _cache(tmp_path, sources)
     with pytest.raises(ValueError, match="unknown exclusion"):

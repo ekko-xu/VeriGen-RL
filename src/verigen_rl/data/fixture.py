@@ -20,34 +20,20 @@ def fixture_bundle() -> DatasetBundle:
     """Create 16 train, 4 validation and 4 held-out prompts, two domains per split."""
     math_gold = (84, 65, 55, 88, 35, 69, 84, 43, 79, 90)
     vectors = ((5, 3), (True, False), (5, 0), (1, 1), (2, -2), (5, 3), (1, -1), (25, 9), (True, True), (5, 21))
-    records = []
-    keys = {}
-
-    def add(domain: str, prompt: str, key: AnswerKey | None = None) -> None:
-        pid = f"toy-{domain}-{len(records):02}"
-        records.append(
-            ProblemRecord(
-                problem_id=pid,
-                family_id=pid,
-                dataset=f"synthetic-{domain}",
-                revision="fixture-v1",
-                domain=domain,
-                prompt=prompt,
-                split="test" if key is None else ("train" if len(records) < 16 else "validation"),
-            )
-        )
-        if key is not None:
-            keys[pid] = key
-
+    examples = []
     for question, gold, name, (base, plus) in zip(_MATH, math_gold, _CODE, vectors, strict=True):
-        add("math", question, AnswerKey(answer=str(gold)))
-        add(
-            "code",
-            f"Implement {name}(x) for integer x. {_CODE[name]}",
-            AnswerKey(entry_point=name, base_tests=(f"assert {name}(5) == {base}",), plus_tests=(f"assert {name}(-3) == {plus}",)),
-        )
-    for domain, prompt in _HOLDOUT:
-        add(domain, prompt)
+        examples.append(("math", question, AnswerKey(answer=str(gold))))
+        key = AnswerKey(entry_point=name, base_tests=(f"assert {name}(5) == {base}",), plus_tests=(f"assert {name}(-3) == {plus}",))
+        examples.append(("code", f"Implement {name}(x) for integer x. {_CODE[name]}", key))
+    examples.extend((d, q, None) for d, q in _HOLDOUT)
+    records, keys = [], {}
+    for i, (domain, prompt, key) in enumerate(examples):
+        pid = f"toy-{domain}-{i:02}"
+        split = "test" if key is None else ("train" if i < 16 else "validation")
+        source = {"dataset": f"synthetic-{domain}", "revision": "fixture-v1"}
+        records.append(ProblemRecord(problem_id=pid, family_id=pid, domain=domain, prompt=prompt, split=split, **source))
+        if key:
+            keys[pid] = key
     return DatasetBundle(tuple(records[:16]), tuple(records[16:20]), tuple(records[20:]), keys)
 
 

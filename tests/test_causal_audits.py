@@ -89,9 +89,7 @@ def test_nonfinite_intervention_rejected():
         run_audits([item()], lambda *_: (float("nan"), None), None, {})
 
 
-CODE = AnswerKey(
-    base_tests=("assert magnitude(2) == 2",), plus_tests=("assert magnitude(-2) == 2",)
-)
+CODE = AnswerKey(base_tests=("assert magnitude(2) == 2",), plus_tests=("assert magnitude(-2) == 2",))
 
 
 def test_code_stress_is_comment_and_independent_two_tier_regrade():

@@ -87,6 +87,10 @@ $$R=w_a\mathbf 1[(p\ge 0.5)=y]+w_b[1-(p-y)^2],\qquad w_a\ge 0,\ w_b>0.$$
 
 [实跑操作手册](docs/4090_RUNBOOK.md) 包含完整私有文件格式、CPU 准备、显存探测、监控与恢复。以下命令适用于**已获授权的独占 Linux 单卡**。共享 SHARED 只走手册里的午夜控制器。先在私有目录准备七份快照、模型、提供者配置以及分别保管的测试输入。开发集调用使用授权后端，可能计费。
 
+在仓库外的 `providers.yaml` 可设 `dev_limits: {MBPP: 374, MATH: 800, GSM8K: 300}` 和 `distill_limit: 2000`。省略时使用全量。先审全库，再按数据集、切分和题族选题，教师只看按判定和生成器分层的训练候选。预算变化须换运行目录。若实际选中 1,337 题，两路各 5 次共 13,370 次，再加至多 2,000 次教师请求。独立 OOD 池另需 16,672 条。费用假设和例外见手册。
+
+`scripts/export_holdout_keys.py` 使用固定的官方来源，在独立私有目录中核对数学答案、执行两层代码断言并导出 ProcessBench。只导出判题键，仍需单独准备未见生成器候选池并封存。
+
 ```bash
 set -euo pipefail
 umask 077
@@ -94,6 +98,7 @@ export W="$HOME/private-run" R="$HOME/private-run/run" M="$HOME/private-run/mode
 uv sync --locked --extra cpu
 prep=(.venv/bin/python scripts/run_4090_pipeline.py --run-dir "$R" --cache-dir "$W/sources" --providers "$W/providers.yaml")
 "${prep[@]}" prepare-data
+.venv/bin/python scripts/export_holdout_keys.py --run-dir "$R" --sources-dir "$W/sources" --holdout "$H"
 "${prep[@]}" sample-pool
 "${prep[@]}" distill-sft
 .venv/bin/python scripts/prepare_holdout.py --run-dir "$R" --holdout "$H"

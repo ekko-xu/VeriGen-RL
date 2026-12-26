@@ -65,9 +65,7 @@ def data(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("inputs")
     bundle = build_dataset(root, fixture=True)
     pool = asyncio.run(build_candidate_pool(bundle, [FixtureGenerator("smoke")], root))
-    asyncio.run(
-        distill_sft(bundle, [r for r in pool if r.problem.split == "train"], FixtureTeacher(), root)
-    )
+    asyncio.run(distill_sft(bundle, [r for r in pool if r.problem.split == "train"], FixtureTeacher(), root))
     return root
 
 
@@ -115,20 +113,13 @@ def test_mac_e2e_two_steps_and_export(trained: Path, arm: int) -> None:
         orm = json.loads((trained / "arm1" / "summary.json").read_bytes())
         assert before["base"] == orm["before"]["base"]
         assert before["lora"] == orm["before"]["lora"]
-        assert [r["candidate_id"] for r in rows] == [
-            r["candidate_id"] for r in logs(trained / "arm1")
-        ]
+        assert [r["candidate_id"] for r in rows] == [r["candidate_id"] for r in logs(trained / "arm1")]
     if arm >= 3:
         assert before["reference"] == after["reference"] == before["lora"]
         assert rows[0]["kl_mean"] < 1e-6 and rows[-1]["kl_mean"] > 0
         parent = json.loads((trained / "arm2" / "summary.json").read_bytes())
         assert before["base"] == parent["after"]["base"]
-        assert (
-            before["lora"]
-            == json.loads((trained / f"arm{7 - arm}" / "summary.json").read_bytes())["before"][
-                "lora"
-            ]
-        )
+        assert before["lora"] == json.loads((trained / f"arm{7 - arm}" / "summary.json").read_bytes())["before"]["lora"]
 
 
 @pytest.mark.parametrize("arm", range(5))
@@ -167,11 +158,7 @@ def test_causal_mask_matches_real_qwen_dense_loss(data: Path) -> None:
     codec, model = Codec(cfg), build_model(cfg)
     base = model.get_base_model()
     assert isinstance(base, Qwen2ForCausalLM) and base.is_gradient_checkpointing
-    assert (base.config.num_hidden_layers, base.config.hidden_size, base.config.vocab_size) == (
-        2,
-        64,
-        256,
-    )
+    assert (base.config.num_hidden_layers, base.config.hidden_size, base.config.vocab_size) == (2, 64, 256)
     row, xml = load_data(data).supervised[0]
     ids, labels = assistant_tokens(codec, judge_prompt(row), xml)
     dense = model(ids, use_cache=False).logits[:, :-1]
@@ -208,14 +195,7 @@ def test_constant_group_never_moves_optimizer_or_anchor(data: Path, trained: Pat
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad])
     before = hashes(model)
     info = online_step(
-        model,
-        codec,
-        bundle.train[0],
-        bundle.supervised[0],
-        cfg,
-        opt,
-        0,
-        lambda: pytest.fail("optimizer called on constant group"),
+        model, codec, bundle.train[0], bundle.supervised[0], cfg, opt, 0, lambda: pytest.fail("optimizer called on constant group")
     )
     assert info["updates"] == 0 and not opt.state
     assert info["attempts"] == 2 and info["zero_adv_group_ratio"] == 1
@@ -263,20 +243,14 @@ def test_interrupted_training_replays_same_second_update(
         with pytest.raises(InterruptedError):
             train_rlvr(config(4), data, tmp_path / "restart", sft_dir=trained / "arm2")
     assert len(logs(tmp_path / "restart")) == 1
-    result = train_rlvr(
-        config(4), data, tmp_path / "restart", sft_dir=trained / "arm2", resume=True
-    )
+    result = train_rlvr(config(4), data, tmp_path / "restart", sft_dir=trained / "arm2", resume=True)
     assert result["after"] == json.loads((trained / "arm4" / "summary.json").read_bytes())["after"]
     assert logs(tmp_path / "restart") == logs(trained / "arm4")
     with pytest.raises(ValueError, match="restart"):
-        train_rlvr(
-            config(4, beta=0.5), data, tmp_path / "restart", sft_dir=trained / "arm2", resume=True
-        )
+        train_rlvr(config(4, beta=0.5), data, tmp_path / "restart", sft_dir=trained / "arm2", resume=True)
 
 
-def test_early_stopping_and_restore_best(
-    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_early_stopping_and_restore_best(data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     origin = engine._evaluate
 
     def constant(*args):
@@ -290,9 +264,7 @@ def test_early_stopping_and_restore_best(
 
 
 @pytest.mark.parametrize("arm", range(5))
-def test_audit_precedes_weights_on_every_entry(
-    data: Path, tmp_path: Path, arm: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_audit_precedes_weights_on_every_entry(data: Path, tmp_path: Path, arm: int, monkeypatch: pytest.MonkeyPatch) -> None:
     root = shutil.copytree(data, tmp_path / "data")
     (root / "split_audit.json").write_text("{}")
     monkeypatch.setattr(engine, "build_model", lambda *_: pytest.fail("audit was bypassed"))
@@ -329,9 +301,7 @@ def test_invalid_format_affects_accuracy_but_not_calibration_denominator() -> No
     assert math.isclose(ece([0, 0.5, 0.55, 1], [0, 0, 1, 1]), 0.0125)
 
 
-def test_length_budget_is_auditable_and_does_not_clip_training_targets(
-    data: Path, tmp_path: Path
-) -> None:
+def test_length_budget_is_auditable_and_does_not_clip_training_targets(data: Path, tmp_path: Path) -> None:
     cfg = config(2, max_seq_len=32)
     with pytest.raises(ValueError, match="eligible"):
         train_sft(cfg, data, tmp_path)
@@ -340,9 +310,7 @@ def test_length_budget_is_auditable_and_does_not_clip_training_targets(
     assert not (tmp_path / "latest.pt").exists()
 
 
-def test_constant_group_emits_full_engine_log(
-    data: Path, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_constant_group_emits_full_engine_log(data: Path, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = config(3, retries=0, steps=1)
     codec = Codec(cfg)
     codec.grammar = [slot[:1] for slot in codec.grammar]

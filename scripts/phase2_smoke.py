@@ -42,10 +42,7 @@ def inject(bundle: DatasetBundle, root: Path) -> dict:
         except ValueError:
             audit = json.loads(path.read_bytes())
             check(
-                audit["status"] == "blocked"
-                and audit["overlap"] == 1
-                and audit["matches"][kind] == 1,
-                f"unexpected {kind} audit",
+                audit["status"] == "blocked" and audit["overlap"] == 1 and audit["matches"][kind] == 1, f"unexpected {kind} audit"
             )
             results[kind] = audit["status"]
         else:
@@ -59,9 +56,7 @@ def crash_after(model: FixtureGenerator, limit: int) -> None:
 
     async def crash(prompt: str, *, seed: int) -> Generation:
         if model.calls >= limit:
-            print(
-                f"Deliberate interruption after {limit} calls to {model.generator_id}", flush=True
-            )
+            print(f"Deliberate interruption after {limit} calls to {model.generator_id}", flush=True)
             os._exit(75)
         return await generate(prompt, seed=seed)
 
@@ -77,16 +72,12 @@ async def exercise(root: Path, concurrency: int, interrupt: str | None) -> None:
         crash_after(models[0], 7)
     if interrupt == "teacher":
         crash_after(teacher, 9)
-    pool = await build_candidate_pool(
-        bundle, models, root, max_perturbed=2, concurrency=concurrency
-    )
+    pool = await build_candidate_pool(bundle, models, root, max_perturbed=2, concurrency=concurrency)
     if interrupt == "teacher":
         publish(root / "recovered_pool_calls.json", [encoded(sum(m.calls for m in models))])
     counts = Counter(r.verdict for r in pool if not r.parent_id)
     check(counts == {"PASS": 80, "HARD_FAIL": 80, "EASY_FAIL": 40}, "unexpected natural labels")
-    check(
-        len({r.candidate.candidate_id for r in pool}) == len(pool) == 202, "missing or repeated IDs"
-    )
+    check(len({r.candidate.candidate_id for r in pool}) == len(pool) == 202, "missing or repeated IDs")
     print(f"Verified {len(pool)} candidates including two perturbations", flush=True)
     stats = {}
     for split, stem, n in (("train", "train", 40), ("validation", "val", 20)):
@@ -95,14 +86,9 @@ async def exercise(root: Path, concurrency: int, interrupt: str | None) -> None:
         check(not any(r.parent_id for r in batch), "a perturbation entered the main sample")
         stats[split] = sampler.last_stats
         check(
-            stats[split]["counts"]
-            == {"PASS": n // 2, "HARD_FAIL": 7 * n // 20, "EASY_FAIL": 3 * n // 20},
-            "incorrect label quotas",
+            stats[split]["counts"] == {"PASS": n // 2, "HARD_FAIL": 7 * n // 20, "EASY_FAIL": 3 * n // 20}, "incorrect label quotas"
         )
-        check(
-            sorted(sum(x.values()) for x in stats[split]["by_generator"].values()) == [n // 2] * 2,
-            "generator imbalance",
-        )
+        check(sorted(sum(x.values()) for x in stats[split]["by_generator"].values()) == [n // 2] * 2, "generator imbalance")
         publish(root / f"balanced_{stem}.jsonl", (r.model_dump_json() for r in batch))
     publish(root / "balance_report.json", [encoded(stats)])
     train = [r for r in pool if r.problem.split == "train"]
@@ -145,20 +131,12 @@ def verify_resume(baseline: Path, concurrency: int) -> dict:
         command = [sys.executable, __file__, "--output-dir", directory]
 
         def worker(stage: str | None = None) -> dict:
-            args = (
-                ["--interrupt", stage, "--concurrency", "1"]
-                if stage
-                else ["--concurrency", str(concurrency)]
-            )
+            args = ["--interrupt", stage, "--concurrency", "1"] if stage else ["--concurrency", str(concurrency)]
             status = subprocess.run(command + args, check=False).returncode
             check(status == (75 if stage else 0), f"worker exit {status}")
             db = sqlite3.connect(root / "ledger.sqlite")
             try:
-                return dict(
-                    db.execute(
-                        "SELECT stage,count(*) FROM jobs WHERE id LIKE 'raw:%' GROUP BY stage"
-                    )
-                )
+                return dict(db.execute("SELECT stage,count(*) FROM jobs WHERE id LIKE 'raw:%' GROUP BY stage"))
             finally:
                 db.close()
 
@@ -196,9 +174,7 @@ async def check_transformers(root: Path) -> None:
     torch.random.default_generator.manual_seed(3)
     words = ["<pad>", "<unk>", "compute", "two", "plus", "one", "three", "four"]
     words += [str(i) for i in range(24)]
-    tokenizer = Tokenizer(
-        models.WordLevel(dict(zip(words, range(len(words)), strict=True)), unk_token="<unk>")
-    )
+    tokenizer = Tokenizer(models.WordLevel(dict(zip(words, range(len(words)), strict=True)), unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     tok = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>", pad_token="<pad>")
     config = Qwen3Config(
@@ -224,12 +200,8 @@ async def check_transformers(root: Path) -> None:
             temperature=0.5,
             device="cpu",
         )
-        a, b = await asyncio.gather(
-            *(generator.generate("compute two plus one", seed=7) for _ in range(2))
-        )
-        check(
-            a == b and a.prompt_tokens == 4 and a.completion_tokens == 8, "tiny decoding mismatch"
-        )
+        a, b = await asyncio.gather(*(generator.generate("compute two plus one", seed=7) for _ in range(2)))
+        check(a == b and a.prompt_tokens == 4 and a.completion_tokens == 8, "tiny decoding mismatch")
         check(generator.model.device.type == "cpu", "expected CPU")
     receipt = {
         "mode": "synthetic_smoke",
@@ -251,9 +223,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--verify-resume", action="store_true")
-    parser.add_argument(
-        "--check-transformers", action="store_true", help="also test tiny Qwen3 on CPU"
-    )
+    parser.add_argument("--check-transformers", action="store_true", help="also test tiny Qwen3 on CPU")
     parser.add_argument("--interrupt", choices=("pool", "teacher"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.output_dir
@@ -263,12 +233,7 @@ def main() -> None:
     if args.verify_resume:
         receipts = inject(build_dataset(root, fixture=True), root)
         resume = verify_resume(root, args.concurrency)
-        report = {
-            "mode": "synthetic_smoke",
-            "injected": receipts,
-            "resume": resume,
-            "sha256": snapshots(root),
-        }
+        report = {"mode": "synthetic_smoke", "injected": receipts, "resume": resume, "sha256": snapshots(root)}
         publish(root / "acceptance.json", [json.dumps(report, indent=2, sort_keys=True)])
         print(f"Passed leakage and resume checks in {root}", flush=True)
 

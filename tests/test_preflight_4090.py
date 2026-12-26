@@ -21,12 +21,7 @@ def gate(monkeypatch):
 
 def test_disposable_probe_uses_real_qwen3_and_full_token_budget(gate):
     cfg = TrainConfig.read(
-        gate.ROOT / "configs/smoke/arm4.yaml",
-        model_id="tiny-qwen3",
-        max_seq_len=32,
-        group_size=2,
-        microbatch=1,
-        dtype="bfloat16",
+        gate.ROOT / "configs/smoke/arm4.yaml", model_id="tiny-qwen3", max_seq_len=32, group_size=2, microbatch=1, dtype="bfloat16"
     )
     with torch.random.fork_rng(devices=[]):
         r = gate._step(cfg)

@@ -12,33 +12,17 @@ from types import ModuleType, SimpleNamespace
 
 # Exit zero is deliberately not a successful verdict. Parent receives no stdout.
 _PASS, _FAIL, _BAD_TESTS = 20, 21, 22
-_MODULES = {
-    "math",
-    "itertools",
-    "collections",
-    "functools",
-    "heapq",
-    "bisect",
-    "re",
-    "statistics",
-    "fractions",
-    "decimal",
-    "typing",
+_NAMES = {
+    "typing": "Any Callable Dict Iterable Iterator List Literal Mapping Optional Sequence Set Tuple Union",
+    "operator": "eq itemgetter",
+    "sys": "maxsize getsizeof",
+    "datetime": "date",
+    "random": "randint",
+    "hashlib": "md5",
 }
-_TYPING = (
-    "Any",
-    "Callable",
-    "Dict",
-    "Iterable",
-    "Iterator",
-    "List",
-    "Literal",
-    "Mapping",
-    "Optional",
-    "Sequence",
-    "Set",
-    "Tuple",
-    "Union",
+_MODULES = {"math", "cmath", "itertools", "collections", "functools", "heapq", "bisect", "re", "statistics", "fractions", "decimal"}
+_DENIED = frozenset(
+    "open exec eval compile globals locals vars dir getattr setattr delattr breakpoint help exit quit memoryview".split()  # noqa: SIM905
 )
 _BUILTINS = """
 abs all any ascii bin bool bytearray bytes callable chr complex dict divmod enumerate
@@ -99,9 +83,9 @@ def _lock_down() -> None:
 def _namespace() -> dict:
     """Limit imports to selected public symbols and provide fresh builtins."""
     modules = {}
-    for name in sorted(_MODULES):
+    for name in sorted(_MODULES | _NAMES.keys()):
         module = __import__(name)
-        names = _TYPING if name == "typing" else getattr(module, "__all__", vars(module))
+        names = _NAMES[name].split() if name in _NAMES else getattr(module, "__all__", vars(module))
         modules[name] = SimpleNamespace(
             **{
                 key: getattr(module, key)
@@ -118,36 +102,22 @@ def _namespace() -> dict:
         return modules[name]
 
     safe = {name: getattr(builtins, name) for name in _BUILTINS}
-    safe["__import__"] = limited_import
+    safe.update(__import__=limited_import, type=lambda x: type(x))
     return {"__builtins__": safe, "__name__": "solution"}
 
 
 def _candidate(source: str) -> ast.Module:
     """Reject dangerous capabilities even in code paths not taken by a test."""
     tree = ast.parse(source, "<solution>")
-    denied = {
-        "open",
-        "input",
-        "exec",
-        "eval",
-        "compile",
-        "globals",
-        "locals",
-        "vars",
-        "dir",
-        "getattr",
-        "setattr",
-        "delattr",
-        "breakpoint",
-        "help",
-        "exit",
-        "quit",
-        "memoryview",
-    }
+    # Never expose stdin or the interpreter module. A parameter may be called input.
+    denied = _DENIED if any(isinstance(n, ast.arg) and n.arg == "input" for n in ast.walk(tree)) else _DENIED | {"input"}
+    sys_used = any(isinstance(n, ast.Attribute) and n.attr in ("maxsize", "getsizeof") for n in ast.walk(tree))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             names = [node.module] if isinstance(node, ast.ImportFrom) else [n.name for n in node.names]
-            if getattr(node, "level", 0) or any(n not in _MODULES for n in names):
+            if "sys" in names and isinstance(node, ast.Import) and not sys_used:
+                raise ValueError("disallowed import")
+            if getattr(node, "level", 0) or any(n not in _MODULES and n not in _NAMES for n in names):
                 raise ValueError("disallowed import")
             if any(n.name.startswith("_") or n.name == "*" for n in node.names):
                 raise ValueError("unsafe import")
@@ -189,6 +159,12 @@ def _main() -> int:
         return _FAIL
     required = {node.id for node in ast.walk(suite) if isinstance(node, ast.Name)}
     exports = required.difference(test_ns["__builtins__"]).intersection(solution_ns)
+    # Only the trusted suite can explicitly designate a callable that shadows a builtin.
+    if tests.startswith("# entry-point: "):
+        entry = tests.splitlines()[0].split(": ", 1)[1]
+        if entry not in solution_ns or not callable(solution_ns[entry]):
+            return _FAIL
+        exports.add(entry)
     test_ns.update({k: solution_ns[k] for k in exports if not k.startswith("__")})
     checked = False
 

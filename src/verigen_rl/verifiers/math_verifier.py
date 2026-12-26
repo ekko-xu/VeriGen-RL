@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, NamedTuple
 if TYPE_CHECKING or __name__ == "__main__":
     import sympy as sp
 
-type _Answer = sp.Expr | sp.Set | tuple[sp.Symbol, sp.Set]
+type _Answer = sp.Expr | sp.Set | tuple | str
 
 _MAX_RESPONSE = 65_536
 _MAX_ANSWER = 512
@@ -32,34 +32,18 @@ _NUMBER = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
 _RATIONAL = re.compile(rf"([+-]?{_NUMBER})(?:\s*/\s*([+-]?{_NUMBER}))?(%)?")
 _FRAC = re.compile(rf"([+-]?)\\frac\s*\{{([+-]?{_NUMBER})\}}\s*\{{([+-]?{_NUMBER})\}}(%)?")
 _GROUPED = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?%?")
-_UNIT_NAMES = {
-    "m": "m meter meters 米",
-    "cm": "cm centimeter centimeters 厘米",
-    "mm": "mm 毫米",
-    "km": "km 千米",
-    "ft": "ft foot feet",
-    "in": "inch inches",
-    "mi": "mile miles",
-    "kg": "kg 千克",
-    "g": "g 克",
-    "mg": "mg",
-    "lb": "lb",
-    "h": "hour hours 小时",
-    "min": "minute minutes 分钟",
-    "s": "s second seconds 秒",
-    "km/h": "km/h",
-    "m/s": "m/s",
-    "USD": "dollar dollars",
-    "元": "元",
-    "°": "° degree degrees 度",
-}
-_UNITS = {name: key for key, names in _UNIT_NAMES.items() for name in names.split()}
+_UNIT_NAMES = """
+m meter meters 米|cm centimeter centimeters 厘米|mm 毫米|km 千米|ft foot feet|in inch inches|mi mile miles
+kg 千克|g 克|mg|lb pound pounds|h hour hours 小时|min minute minutes 分钟|s second seconds 秒|km/h|m/s
+USD dollar dollars|元|° degree degrees 度|day days|unit units|mph|cent cents
+"""
+_UNITS = {name.lower(): group.split()[0] for group in _UNIT_NAMES.strip().replace("\n", "|").split("|") for name in group.split()}
 _UNIT = re.compile(
     r"(?<=[0-9})])\s*(" + "|".join(map(re.escape, _UNITS)) + r")(?:\^?([23])|\^\{([23])\})?$", re.IGNORECASE | re.ASCII
 )
 _TOKENS = re.compile(rf"{_NUMBER}|\\?[a-zA-Z]+|<=|>=|\*\*|\S")
-_FUNCS = {"sqrt", "sin", "cos", "tan", "log", "abs"}
-_WORDS = _FUNCS | {"pi", "frac"}
+_FUNCS = {"sqrt", "sin", "cos", "tan", "cot", "sec", "csc", "log", "abs"}
+_WORDS = _FUNCS | {"pi", "frac", "pm", "infty", "cup", "in", "begin", "end", "pmatrix", "bmatrix"}
 _RELATIONS = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge}
 _BINARY = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 _PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2, "^": 4}
@@ -105,7 +89,9 @@ def _extract(text: str) -> _Candidate | None:
             answer = answer[len(left) : -len(right)].strip()
             break
     normalized, unit, name = _normalize(answer)
-    if not re.fullmatch(r"[0-9a-zA-Zπ+*/(){}^,.%<>=\\\s-]+", normalized):
+    if re.fullmatch(r"\\text\{[A-Za-z]{1,24}\}", normalized):
+        return _Candidate(answer, normalized, unit, name)
+    if not re.fullmatch(r"[0-9a-zA-Zπ+*/(){}^,.%<>=\\\s_\[\]&-]+", normalized):
         return None
     if any(word not in _WORDS for word in re.findall("[a-zA-Z]{2,}", normalized)):
         return None
@@ -117,12 +103,17 @@ def _normalize(answer: str) -> tuple[str, str, str]:
     answer = answer.translate(
         str.maketrans({"−": "-", "×": "*", "÷": "/", "≤": "<=", "≥": ">=", "²": "^2", "³": "^3", "√": "sqrt"})
     )
-    answer = re.sub(r"\\(?:left|right)\b|\\[,;! ]", "", answer)
+    answer = re.sub(r"\\(?:left|right)\b|(?<!\\)\\[,;! ]", "", answer)
+    answer = answer.replace(r"\mbox", r"\text").replace(r"\$", "USD ")
+    if re.fullmatch(r"\\text\{\s*[A-Za-z]{1,24}\s*\}", answer):
+        return re.sub(r"\s", "", answer), "", ""
     if wrapped := re.fullmatch(r"\\(?:mathrm|text)\s*\{([^{}]+)\}", answer):
         answer = wrapped[1].strip()
     answer = re.sub(r"\\(?:mathrm|text)\s*\{([a-zA-Z°\u4e00-\u9fff /]+)\}", r" \1", answer)
     answer = re.sub(r"\\[td]frac", r"\\frac", answer)
     answer = re.sub(r"\\frac\s*([0-9])\s*([0-9])(?![0-9.])", r"\\frac{\1}{\2}", answer)
+    answer = re.sub(r"\\frac\s*(\d)(?=\s*\{)", r"\\frac{\1}", answer)
+    answer = re.sub(r"\\frac\s*(\{[^{}]+\})\s*(\d)(?![\d.])", r"\\frac\1{\2}", answer)
     answer = re.sub(r"\\leq?(?![a-zA-Z])", "<=", answer)
     answer = re.sub(r"\\geq?(?![a-zA-Z])", ">=", answer)
     answer = re.sub(r"\^\{?\\circ\}?", "°", answer)
@@ -133,7 +124,9 @@ def _normalize(answer: str) -> tuple[str, str, str]:
     if assignment:
         answer = answer[assignment.end() :].strip()
     unit = ""
-    if suffix := _UNIT.search(answer):
+    if answer.startswith("USD "):
+        answer, unit = answer[4:].strip(), "USD"
+    if not unit and (suffix := _UNIT.search(answer)):
         # Never delete the final variable in e.g. 2+3m or x<2m.
         number = answer[: suffix.start()].strip()
         if any(pattern.fullmatch(number) for pattern in (_RATIONAL, _FRAC, _GROUPED)):
@@ -263,12 +256,47 @@ class _Parser:
 
 def _symbolic(left: str, right: str) -> bool:
     def parse(text: str) -> _Answer:
+        text = text.strip()
+        if re.fullmatch(r"\\text\{[A-Za-z]{1,24}\}", text):
+            return text.casefold()
+        if base := re.fullmatch(r"(\d+)_(?:\{(\d{1,2})\}|(\d))", text):
+            radix = int(base[2] or base[3])
+            if 2 <= radix <= 10:
+                return sp.Integer(int(base[1], radix))
+        if mat := re.fullmatch(r"\\begin\{([pb]matrix)\}(.+)\\end\{\1\}", text, re.DOTALL):
+            rows = tuple(tuple(_Parser(v).parse() for v in row.split("&")) for row in mat[2].split(r"\\"))
+            if len({len(row) for row in rows}) != 1:
+                raise ValueError("ragged matrix")
+            return ("matrix", rows)
+        if r"\pm" in text and text.count(r"\pm") == 1:
+            return ("pm", *(parse(text.replace(r"\pm", sign)) for sign in "+-"))
+        if r"\cup" in text:
+            return ("union", *(parse(part) for part in text.split(r"\cup")))
+        if relation := re.fullmatch(r"([a-zA-Z])\s*\\in\s*(.+)", text):
+            return ("in", relation[1], parse(relation[2]))
+        if "=" in text and not re.search("[<>]", text):
+            lhs, rhs = text.split("=")
+            return ("equation", _Parser(lhs).parse(), _Parser(rhs).parse())
+        if "," in text and not (text.startswith("{") and text.endswith("}")):
+            bracket = text[0] in "([" and text[-1] in ")]"
+            parts = (text[1:-1] if bracket else text).split(",")
+            if len(parts) > 32 or (bracket and ("[" in text or "]" in text) and len(parts) != 2):
+                raise ValueError("invalid interval or tuple")
+            items = []
+            for i, part in enumerate(parts):
+                infinity = r"-\infty" if i == 0 else r"\infty"
+                if len(parts) == 2 and part.strip() == infinity and (text[0] == "(" if not i else text[-1] == ")"):
+                    items.append(infinity)
+                else:
+                    items.append(_Parser(part).parse())
+            return (text[0] + text[-1] if bracket else "sequence", *items)
         if text.endswith("%"):
             text = f"({text[:-1]})/100"
         return _Parser(text).parse()
 
-    # Identical normalized text still needs one parse. Two malformed answers
-    # (e.g. an empty set or an undefined radical) cannot validate each other.
+    # Bound the whole answer, including all matrix cells, before checking equality.
+    if any(len(_TOKENS.findall(s)) > 128 for s in (left, right)):
+        return False
     a = parse(left)
     if left == right:
         return True

@@ -25,10 +25,7 @@ CORRECT = "def f(x): return abs(x)"
         (CORRECT, "PASS"),
         ("import math\ndef f(x): return math.sqrt(x*x)", "PASS"),
         ("from typing import List\ndef f(x:int) -> int: return abs(x)", "PASS"),
-        (
-            "from collections import Counter\ndef f(x): return sum(Counter('a').values())*abs(x)",
-            "PASS",
-        ),
+        ("from collections import Counter\ndef f(x): return sum(Counter('a').values())*abs(x)", "PASS"),
         ("def f(x): return x", "HARD_FAIL"),
         ("def f(x): return x if x else 1/0", "HARD_FAIL"),
         ("def f(x): return x if x > 0 else abs(x) + 1", "HARD_FAIL"),
@@ -115,10 +112,7 @@ def test_stdout_is_not_a_verdict_channel() -> None:
     assert verify_code(program, BASE, PLUS) == "EASY_FAIL"
 
 
-@pytest.mark.parametrize(
-    "suite",
-    ["", [], [" "], ["assert"], "pass", "if False:\n    assert False", "1/0\nassert f(0)==0"],
-)
+@pytest.mark.parametrize("suite", ["", [], [" "], ["assert"], "pass", "if False:\n    assert False", "1/0\nassert f(0)==0"])
 def test_empty_broken_or_unexecuted_tests_raise(suite: str | list[str]) -> None:
     with pytest.raises(ValueError, match="test|assertion"):
         verify_code(CORRECT, BASE, suite)
@@ -190,13 +184,7 @@ try:
 except PermissionError:
     pass
 """
-    subprocess.run(
-        [sys.executable, "-I", "-S", "-B", "-c", probe, worker.__file__],
-        cwd=tmp_path,
-        env={},
-        timeout=5,
-        check=True,
-    )
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, worker.__file__], cwd=tmp_path, env={}, timeout=5, check=True)
 
 
 @settings(derandomize=True, max_examples=8, deadline=None)
@@ -207,3 +195,28 @@ def test_sign_boundary_changes_only_enhanced_label(n: int) -> None:
     negative = f"assert f(-{n}) == {n}"
     assert verify_code(program, positive, negative) == "HARD_FAIL"
     assert verify_code(program, negative, positive) == "EASY_FAIL"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import cmath\ndef f(input): return cmath.sqrt(input*input).real",
+        "from operator import eq\ndef f(x): return abs(x) if eq(type(x),int) else 0",
+        "import sys\ndef f(x): return abs(x) if sys.maxsize > 5 else 0",
+    ],
+)
+def test_limited_standard_interfaces(source):
+    assert verify_code(source, BASE, PLUS) == "PASS"
+
+
+def test_module_facades_and_trusted_builtin_entry():
+    for code in (
+        "import sys\nx=sys.maxsize\ny=sys.modules",
+        "from sys import stdin",
+        "from operator import attrgetter",
+        "from hashlib import file_digest",
+    ):
+        assert verify_code(code + "\n" + CORRECT, BASE, PLUS) == "EASY_FAIL"
+    suite = "# entry-point: sum\nassert sum(5)==10"
+    assert verify_code("def sum(x): return x*2", suite, suite) == "PASS"
+    assert verify_code(CORRECT, suite, suite) == "EASY_FAIL"

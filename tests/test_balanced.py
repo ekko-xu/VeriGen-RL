@@ -12,14 +12,7 @@ from verigen_rl.verifiers import CodeVerdict
 PASS, HARD, EASY, TIMEOUT = CodeVerdict
 
 
-def bucket(
-    label: CodeVerdict,
-    n: int,
-    generator: str = "a",
-    split: str = "train",
-    *,
-    synthetic: bool = False,
-) -> list[PoolItem]:
+def bucket(label: CodeVerdict, n: int, generator: str = "a", split: str = "train", *, synthetic: bool = False) -> list[PoolItem]:
     """Construct distinct groups, retaining explicit parent IDs for perturbations."""
     source = "perturbed_hard" if synthetic else "natural_hard" if label == HARD else None
     prompt = ProblemRecord(
@@ -55,24 +48,11 @@ def bucket(
 
 
 def pool(split: str = "train") -> list[PoolItem]:
-    return [
-        item
-        for gen in ("a", "b")
-        for label, n in ((PASS, 10), (HARD, 7), (EASY, 3))
-        for item in bucket(label, n, gen, split)
-    ]
+    return [item for gen in ("a", "b") for label, n in ((PASS, 10), (HARD, 7), (EASY, 3)) for item in bucket(label, n, gen, split)]
 
 
 @pytest.mark.parametrize(
-    "size,quotas",
-    [
-        (1, (1, 0, 0)),
-        (2, (1, 1, 0)),
-        (5, (2, 2, 1)),
-        (10, (5, 4, 1)),
-        (20, (10, 7, 3)),
-        (40, (20, 14, 6)),
-    ],
+    "size,quotas", [(1, (1, 0, 0)), (2, (1, 1, 0)), (5, (2, 2, 1)), (10, (5, 4, 1)), (20, (10, 7, 3)), (40, (20, 14, 6))]
 )
 def test_largest_remainders_and_generator_balance(size: int, quotas: tuple[int, int, int]) -> None:
     sampler = BalancedGroupSampler(pool("validation"), seed=43)
@@ -119,13 +99,7 @@ def test_unequal_generator_stocks_do_not_bias_remaining_sources() -> None:
 
 
 def test_only_explicit_ablation_can_fill_missing_hard_slots_with_perturbations() -> None:
-    rows = (
-        bucket(PASS, 10)
-        + bucket(HARD, 5)
-        + bucket(HARD, 6, synthetic=True)
-        + bucket(EASY, 3)
-        + bucket(TIMEOUT, 9)
-    )
+    rows = bucket(PASS, 10) + bucket(HARD, 5) + bucket(HARD, 6, synthetic=True) + bucket(EASY, 3) + bucket(TIMEOUT, 9)
     with pytest.raises(ValueError, match="HARD_FAIL"):
         BalancedGroupSampler(rows).sample(20)
     ablation = BalancedGroupSampler(rows, allow_perturbed=True)
@@ -146,13 +120,7 @@ def test_natural_always_wins_when_enough_stock(allow: bool) -> None:
 def test_no_test_mixed_duplicate_or_unverified_rows() -> None:
     base = pool()
     malformed = base[0].model_copy(update={"hard_source": "natural_hard"})
-    for rows in (
-        [],
-        base + base[:1],
-        [malformed],
-        bucket(TIMEOUT, 1, split="test"),
-        base + pool("validation"),
-    ):
+    for rows in ([], base + base[:1], [malformed], bucket(TIMEOUT, 1, split="test"), base + pool("validation")):
         with pytest.raises(ValueError):
             BalancedGroupSampler(rows)
     with pytest.raises(ValueError, match="train-only"):

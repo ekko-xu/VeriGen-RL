@@ -24,13 +24,7 @@ from verigen_rl.schemas import ProblemRecord
 def row(split: str, text: str, index: int = 0, *, family: str = "") -> ProblemRecord:
     key = f"{split}-{index}"
     return ProblemRecord(
-        problem_id=key,
-        family_id=family or key,
-        dataset="synthetic",
-        revision="1",
-        domain="math",
-        split=split,
-        prompt=text,
+        problem_id=key, family_id=family or key, dataset="synthetic", revision="1", domain="math", split=split, prompt=text
     )
 
 
@@ -63,10 +57,7 @@ def test_receipt_binds_full_ordered_inputs_and_does_not_reveal_prompts(tmp_path:
     assert report["matrix"]["validation:test"]["pairs"] == 1
     assert report["ngram"] == 5 and report["threshold"] == 0.8
     assert TEST.prompt not in path.read_text()
-    assert (
-        report["input_sha256"]["test"]
-        == sha256((TEST.model_dump_json() + "\n").encode()).hexdigest()
-    )
+    assert report["input_sha256"]["test"] == sha256((TEST.model_dump_json() + "\n").encode()).hexdigest()
     fp = report["fingerprint"]
     assert len(fp) == 64 and fp == split_fingerprint(train, [VAL], [TEST])
     assert fp != split_fingerprint(train[::-1], [VAL], [TEST])
@@ -122,12 +113,7 @@ def test_family_id_and_text_matches_count_pairs_once(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "train,issue",
-    [
-        ([], "empty_split"),
-        ([TRAIN, TRAIN], "duplicate_id"),
-        ([VAL], "wrong_split"),
-        ([row("train", "3+1")], "short_text"),
-    ],
+    [([], "empty_split"), ([TRAIN, TRAIN], "duplicate_id"), ([VAL], "wrong_split"), ([row("train", "3+1")], "short_text")],
 )
 def test_unresolved_input_cannot_be_approved(tmp_path: Path, train: list, issue: str) -> None:
     path = tmp_path / "split_audit.json"

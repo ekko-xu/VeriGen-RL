@@ -21,9 +21,7 @@ def sealed(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("sealed")
     bundle = build_dataset(root, fixture=True)
     rows = asyncio.run(
-        build_candidate_pool(
-            bundle, [FixtureGenerator("synthetic")], root, samples_per_generator=2, max_perturbed=2
-        )
+        build_candidate_pool(bundle, [FixtureGenerator("synthetic")], root, samples_per_generator=2, max_perturbed=2)
     )
     train = [r for r in rows if r.problem.split == "train"]
     asyncio.run(distill_sft(bundle, train, FixtureTeacher(), root, attempts_per_candidate=2))
@@ -47,15 +45,10 @@ def test_both_supervised_arms_share_evidence_and_public_input(sealed: Path) -> N
     for row, xml in data.supervised:
         assert row in data.train
         assert (parse_genrm_output(xml).verdict == "PASS") == (row.verdict == "PASS")
-        assert json.loads(judge_prompt(row).splitlines()[-1]) == {
-            "problem": row.problem.prompt,
-            "solution": row.candidate.solution,
-        }
+        assert json.loads(judge_prompt(row).splitlines()[-1]) == {"problem": row.problem.prompt, "solution": row.candidate.solution}
 
 
-@pytest.mark.parametrize(
-    "name", ["split_audit.json", "ledger.sqlite", "sft_traces.jsonl", "pool_receipt.json"]
-)
+@pytest.mark.parametrize("name", ["split_audit.json", "ledger.sqlite", "sft_traces.jsonl", "pool_receipt.json"])
 def test_training_fails_closed_on_missing_receipts(copy: Path, name: str) -> None:
     (copy / name).unlink()
     with pytest.raises((FileNotFoundError, sqlite3.OperationalError)):
@@ -81,9 +74,7 @@ def test_tampered_receipts(copy: Path, name: str, key: str, value: object) -> No
         load_data(copy)
 
 
-@pytest.mark.parametrize(
-    "name", ["train", "val", "test", "candidates", "distill_attempts", "sft_traces", "sft_train"]
-)
+@pytest.mark.parametrize("name", ["train", "val", "test", "candidates", "distill_attempts", "sft_traces", "sft_train"])
 def test_missing_rows(copy: Path, name: str) -> None:
     path = copy / f"{name}.jsonl"
     path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[1:]))
@@ -91,9 +82,7 @@ def test_missing_rows(copy: Path, name: str) -> None:
         load_data(copy)
 
 
-@pytest.mark.parametrize(
-    "field", ["label", "trace_id", "evidence_sha256", "problem", "candidate", "output"]
-)
+@pytest.mark.parametrize("field", ["label", "trace_id", "evidence_sha256", "problem", "candidate", "output"])
 def test_trace_tampering_before_training(copy: Path, field: str) -> None:
     path = copy / "sft_traces.jsonl"
     rows = list(map(json.loads, path.read_bytes().splitlines()))
@@ -123,10 +112,7 @@ def test_no_injection_into_prompt_or_target(copy: Path, role: int) -> None:
         load_data(copy)
 
 
-@pytest.mark.parametrize(
-    "stage,key",
-    [("pool", "config"), ("pool", "complete"), ("teacher", "config"), ("teacher", "raw:%")],
-)
+@pytest.mark.parametrize("stage,key", [("pool", "config"), ("pool", "complete"), ("teacher", "config"), ("teacher", "raw:%")])
 def test_mismatched_sqlite_ledger(copy: Path, stage: str, key: str) -> None:
     with closing(sqlite3.connect(copy / "ledger.sqlite")) as db:
         db.execute("UPDATE jobs SET payload='{}' WHERE stage=? AND id LIKE ?", (stage, key))

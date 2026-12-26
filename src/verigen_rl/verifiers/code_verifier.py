@@ -62,17 +62,8 @@ def _run_tier(code: str, tests: str, deadline: float, memory: int) -> bool:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
-        command = [
-            sys.executable,
-            "-P",
-            "-S",
-            "-B",
-            "-X",
-            "utf8",
-            str(Path(__file__).with_name("_code_worker.py").resolve()),
-            str(math.ceil(remaining)),
-            str(memory),
-        ]
+        worker = str(Path(__file__).with_name("_code_worker.py").resolve())
+        command = [sys.executable, "-P", "-S", "-B", "-X", "utf8", worker, str(math.ceil(remaining)), str(memory)]
         # -P and -S exclude cwd, site hooks and user packages. Only a fixed seed
         # and locale survive. No inherited credentials, shell or output pipes.
         with subprocess.Popen(

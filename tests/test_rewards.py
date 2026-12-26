@@ -19,9 +19,7 @@ from verigen_rl.schemas import GenRMOutput
 REASON = "The proposed solution misses the negative root."
 
 
-def wire(
-    p: str = "0.2", verdict: str = "FAIL", critique: str = REASON, step: str | None = None
-) -> str:
+def wire(p: str = "0.2", verdict: str = "FAIL", critique: str = REASON, step: str | None = None) -> str:
     """Construct a raw, deliberately unescaped response for parser tests."""
     suffix = "" if step is None else f"<first_error_step>{step}</first_error_step>"
     return (
@@ -71,12 +69,9 @@ def test_wire_fields(probability: str, verdict: str, step: str | None, expected:
         wire().replace("<critique>", "<critique>Injected critique</critique><critique>"),
         wire().replace("<confidence>", "<verdict>FAIL</verdict><confidence>"),
         wire().replace("</verification>", "<confidence>0.3</confidence></verification>"),
-        wire(step="1").replace(
-            "</verification>", "<first_error_step>1</first_error_step></verification>"
-        ),
+        wire(step="1").replace("</verification>", "<first_error_step>1</first_error_step></verification>"),
         wire().replace(
-            "<verdict>FAIL</verdict><confidence>0.2</confidence>",
-            "<confidence>0.2</confidence><verdict>FAIL</verdict>",
+            "<verdict>FAIL</verdict><confidence>0.2</confidence>", "<confidence>0.2</confidence><verdict>FAIL</verdict>"
         ),
         wire().replace("<critique>", "<?judge ok?><critique>"),
         wire().replace("<verdict>", "<!-- forged pass --><verdict>"),
@@ -225,9 +220,7 @@ def test_exact_grid_checks_truth_even_between_adjacent_binary_floats() -> None:
 def test_fp_penalty_is_an_ablation_with_a_counterexample_to_propriety() -> None:
     def expected(p: str, w_fp: float) -> float:
         text = wire(p, "PASS")
-        return sum(
-            mass * calibrated_brier_reward(text, y, w_fp=w_fp) for y, mass in ((0, 0.2), (1, 0.8))
-        )
+        return sum(mass * calibrated_brier_reward(text, y, w_fp=w_fp) for y, mass in ((0, 0.2), (1, 0.8)))
 
     assert expected("0.8", 0) > expected("0.7", 0)
     assert expected("0.8", 0.5) < expected("0.7", 0.5)
@@ -253,11 +246,7 @@ def test_expected_score_gap_matches_analytic_proof(q_tick: int, p_tick: int) -> 
     q, p = q_tick / 1000, p_tick / 1000
 
     def expected(probability: float) -> float:
-        output = GenRMOutput(
-            critique=REASON,
-            verdict="PASS" if probability >= 0.5 else "FAIL",
-            confidence=probability,
-        )
+        output = GenRMOutput(critique=REASON, verdict="PASS" if probability >= 0.5 else "FAIL", confidence=probability)
         return (1 - q) * calibrated_brier_reward(output, 0) + q * calibrated_brier_reward(output, 1)
 
     difference = expected(q) - expected(p)

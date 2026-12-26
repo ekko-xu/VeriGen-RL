@@ -11,10 +11,7 @@ from verigen_rl.training.memory_ops import chunked_entropy, chunked_kl_divergenc
 
 def data(dtype: torch.dtype = torch.float32) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     rng = torch.Generator().manual_seed(17)
-    p, q = [
-        torch.randn(7, 3, 31, generator=rng).to(dtype).transpose(0, 1).requires_grad_()
-        for _ in range(2)
-    ]
+    p, q = [torch.randn(7, 3, 31, generator=rng).to(dtype).transpose(0, 1).requires_grad_() for _ in range(2)]
     return p, q, torch.randint(31, (3, 7), generator=rng), torch.rand(3, 7, generator=rng) > 0.25
 
 
@@ -56,11 +53,7 @@ def test_causal_alignment_and_padding() -> None:
     selected = chunked_selective_log_softmax(p[:, 1:-1], generated, 3)
     reference = F.log_softmax(p, -1)[:, 1:-1].gather(-1, generated[..., None]).squeeze(-1)
     compare(selected * valid[:, 2:], reference * valid[:, 2:], p)
-    compare(
-        chunked_selective_log_softmax(p[0], ids[0], 3),
-        p[0].log_softmax(-1).gather(-1, ids[0, :, None]).squeeze(-1),
-        p,
-    )
+    compare(chunked_selective_log_softmax(p[0], ids[0], 3), p[0].log_softmax(-1).gather(-1, ids[0, :, None]).squeeze(-1), p)
 
 
 def test_selected_k3_with_and_without_target_ids() -> None:
@@ -104,12 +97,7 @@ class WatchVocab(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         out = func(*args, **(kwargs or {}))
         for tensor in out if isinstance(out, (list, tuple)) else (out,):
-            if (
-                isinstance(tensor, Tensor)
-                and tensor.dtype == torch.float32
-                and tensor.ndim
-                and tensor.size(-1) == 31
-            ):
+            if isinstance(tensor, Tensor) and tensor.dtype == torch.float32 and tensor.ndim and tensor.size(-1) == 31:
                 assert tensor.numel() <= 3 * 31, (func, tensor.shape)
         return out
 
@@ -163,9 +151,7 @@ def test_restricted_vocabulary_matches_smaller_distribution(available: int) -> N
     masked_p = p.masked_fill(denied, -torch.inf)
     masked_q = q.masked_fill(denied, -torch.inf)
     a = p[..., :available].log_softmax(-1)
-    compare(
-        chunked_selective_log_softmax(masked_p, ids, 4), a.gather(-1, ids[..., None]).squeeze(-1), p
-    )
+    compare(chunked_selective_log_softmax(masked_p, ids, 4), a.gather(-1, ids[..., None]).squeeze(-1), p)
     torch.testing.assert_close(chunked_entropy(masked_p), -(a.exp() * a).sum(-1))
     a, b = (x[..., :available].log_softmax(-1) for x in (p, q))
     exact = chunked_kl_divergence(p.masked_fill(denied, -torch.inf), masked_q, valid)

@@ -138,3 +138,45 @@ def test_scaled_fractions(n: int, d: int, k: int) -> None:
 def test_grouped_integers_and_percentages(n: int) -> None:
     assert verify_math(f"{n:,}", str(n))
     assert verify_math(f"{n:,}%", f"{n}/100")
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (r"\frac3{8}", ".375"),
+        (r"\frac{3}8", "3/8"),
+        (r"\$1,\!029", "1029"),
+        (r"(1,\frac{2}{4})", r"\left(1,0.5\right)"),
+        (r"(-\infty,2]\cup(5,\infty)", r"(-\infty, 2] \cup (5,\infty)"),
+        (r"\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}", r"\begin{bmatrix}1&2\\3&4\end{bmatrix}"),
+        ("101_{2}", "5"),
+        (r"4\pm\sqrt{9}", r"4\pm3"),
+        (r"2x+y=3", r"y+2x=3"),
+        (r"\text{odd}", r"\text{Odd}"),
+    ],
+)
+def test_structured_finite_grammar(left, right):
+    assert verify_math(left, right)
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("(1,2)", "(2,1)"),
+        ("1,2", "12"),
+        ("[1,2)", "[1,2]"),
+        ("101_2", "101"),
+        ("29_2", "29_2"),
+        (r"\begin{pmatrix}1 & 2 \\ 3\end{pmatrix}", r"\begin{pmatrix}1 & 2 \\ 3\end{pmatrix}"),
+        (r"\text{odd}", r"\text{even}"),
+        (r"\text{bad()}", r"\text{bad()}"),
+        (r"1,1/0", r"1,1/0"),
+    ],
+)
+def test_structured_rejection(left, right):
+    assert not verify_math(left, right)
+
+
+def test_token_budget_also_covers_whole_matrix():
+    matrix = r"\begin{pmatrix}" + "&".join(["1"] * 70) + r"\end{pmatrix}"
+    assert not verify_math(matrix, matrix)

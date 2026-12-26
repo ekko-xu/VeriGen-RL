@@ -104,6 +104,8 @@ class Pipeline:
                 if not a.providers:
                     raise ValueError("--providers required")
                 spec["providers"] = checksum(a.providers)
+                options = yaml.safe_load(a.providers.read_text())
+                spec["budget"] = {k: options.get(k) for k in ("dev_limits", "distill_limit")}
         if stage.startswith("arm"):
             if not a.smoke and not a.model_path:
                 raise ValueError("--model-path required")
@@ -136,13 +138,20 @@ class Pipeline:
                 raise ValueError("reserve an OOD generator")
             asyncio.run(
                 build_candidate_pool(
-                    bundle, gens, root, held_out_generators=unseen, samples_per_generator=providers.get("samples", 5)
+                    bundle,
+                    gens,
+                    root,
+                    held_out_generators=unseen,
+                    samples_per_generator=providers.get("samples", 5),
+                    **spec.get("budget", {}),
                 )
             )
         else:
             teacher = FixtureTeacher() if a.smoke else provider(providers["teacher"])
             rows = map(PoolItem.model_validate_json, (root / "candidates.jsonl").read_bytes().splitlines())
-            report = asyncio.run(distill_sft(bundle, [r for r in rows if r.problem.split == "train"], teacher, root))
+            report = asyncio.run(
+                distill_sft(bundle, [r for r in rows if r.problem.split == "train"], teacher, root, **spec.get("budget", {}))
+            )
             if not report["accepted"]:
                 raise ValueError("teacher produced no valid supervision")
 

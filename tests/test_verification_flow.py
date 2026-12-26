@@ -51,9 +51,7 @@ def test_enhanced_failure_remains_a_hard_negative_after_a_confident_false_pass()
     assert restored.hard_negative and restored.label == 0 and restored.output is not None
     assert binary_reward(restored.output, restored.label) == 0
     assert calibrated_brier_reward(restored.output, restored.label) == pytest.approx(0.095)
-    assert calibrated_brier_reward(restored.output, restored.label, w_fp=0.2) == pytest.approx(
-        -0.067
-    )
+    assert calibrated_brier_reward(restored.output, restored.label, w_fp=0.2) == pytest.approx(-0.067)
     assert localization_bonus(restored.output) == 0
 
 

@@ -5,7 +5,7 @@ import fcntl
 import json
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -55,21 +55,11 @@ def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool =
     }
     cls = BenchmarkManifest if pinned else RunManifest
     config = digest(["preparation-v2", pinned, fingerprint, seed, sources])
-    if path.exists():
-        record = cls.model_validate_json(path.read_bytes())
-        if (
-            record.config_sha256 != config
-            or record.data_sha256 != fingerprint
-            or record.seed != seed
-            or record.run_id != "prep-" + config[:20]
-            or (record.arm, record.device, record.model_id, record.model_revision) != (2, "cpu", "verigen-data", "v0.3")
-        ):
-            raise ValueError("dataset, implementation or manifest changed; use a fresh directory")
-        return record
+    previous = cls.model_validate_json(path.read_bytes()) if path.exists() else None
     record = cls(
         run_id="prep-" + config[:20],
         mode="benchmark" if pinned else "synthetic_smoke",
-        created_at=datetime.now(UTC),
+        created_at=previous.created_at if previous else datetime.now(UTC),
         arm=2,
         device="cpu",
         model_id="verigen-data",
@@ -78,7 +68,10 @@ def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool =
         config_sha256=config,
         data_sha256=fingerprint,
     )
-    publish(path, [record.model_dump_json()])
+    if previous and previous != record:
+        raise ValueError("dataset, implementation or manifest changed; use a fresh directory")
+    if not previous:
+        publish(path, [record.model_dump_json()])
     return record
 
 
@@ -121,6 +114,25 @@ class Ledger:
         row = self.db.execute("SELECT payload FROM jobs WHERE stage=? AND id=?", (self.stage, key)).fetchone()
         return row[0] if row else None
 
+    def require(self, key: str) -> str:
+        if (value := self.read(key)) is None:
+            raise ValueError(f"missing {self.stage} job")
+        return value
+
+    def response(self, key: str, prompt: str, seed: int) -> Generation:
+        raw = self.require("raw:" + digest([key, prompt, seed]))
+        try:
+            result = Generation(**json.loads(raw))
+        except TypeError as exc:
+            raise ValueError("malformed raw response") from exc
+        if raw != encoded(asdict(result)):
+            raise ValueError("invalid raw response encoding")
+        return result
+
+    def check_size(self, n: int) -> None:
+        if self.db.execute("SELECT count(*) FROM jobs WHERE stage=?", (self.stage,)).fetchone()[0] != n:
+            raise ValueError(f"unexpected {self.stage} jobs")
+
     def commit(self, key: str, payload: str) -> None:
         self.db.execute("INSERT INTO jobs VALUES (?,?,?)", (self.stage, key, payload))
 
@@ -131,6 +143,17 @@ class Ledger:
         result = await model.generate(prompt, seed=seed)
         self.commit(request, encoded(asdict(result)))
         return result
+
+
+@contextmanager
+def replay(root: Path, stage: str, run: RunManifest) -> Iterator[tuple[Ledger, dict]]:
+    """Check immutable stage identity before reading any cached job."""
+    with closing(sqlite3.connect((root / "ledger.sqlite").resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        log = Ledger(db, stage)
+        cfg = json.loads((root / f"{stage}_config.json").read_bytes())
+        if log.require("config") != encoded(cfg) or (cfg["run_id"], cfg["data"]) != (run.run_id, run.data_sha256):
+            raise ValueError(f"invalid {stage} config")
+        yield log, cfg
 
 
 @contextmanager

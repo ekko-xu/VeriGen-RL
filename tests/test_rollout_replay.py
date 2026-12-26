@@ -38,9 +38,7 @@ def projections(model: nn.Module) -> Iterator[list[tuple[int, ...]]]:
         handle.remove()
 
 
-def dense_row(
-    model: nn.Module, prefix: list[int], answer: list[int], grammar: list[list[int]]
-) -> tuple[Tensor, Tensor]:
+def dense_row(model: nn.Module, prefix: list[int], answer: list[int], grammar: list[list[int]]) -> tuple[Tensor, Tensor]:
     """Unpadded full forward on a single sequence, gathering from explicit legal subspaces."""
     logits = model(torch.tensor([prefix + answer]), use_cache=False).logits[0]
     chosen, entropy = [], []
@@ -55,9 +53,7 @@ def dense_row(
     return torch.stack(chosen), torch.stack(entropy)
 
 
-def compare_replay(
-    model: nn.Module, codec: Codec, prefix: list[int], answers: list[list[int]]
-) -> None:
+def compare_replay(model: nn.Module, codec: Codec, prefix: list[int], answers: list[list[int]]) -> None:
     model.train()
     params = tuple(p for p in model.parameters() if p.requires_grad)
     width = max(map(len, answers))
@@ -89,9 +85,7 @@ def compare_replay(
 
 
 @pytest.mark.parametrize("prefix_text", ["", "Check the final arithmetic step before accepting."])
-def test_replay_alignment_logits_entropy_and_lora_gradients(
-    policy: nn.Module, prefix_text: str
-) -> None:
+def test_replay_alignment_logits_entropy_and_lora_gradients(policy: nn.Module, prefix_text: str) -> None:
     codec = Codec(CFG)
     codec.grammar = []
     prefix = codec.prompt(prefix_text)
@@ -99,9 +93,7 @@ def test_replay_alignment_logits_entropy_and_lora_gradients(
     compare_replay(policy, codec, prefix, answers)
 
 
-def test_hf_cache_and_replayed_grammar_are_the_same_policy(
-    policy: nn.Module, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hf_cache_and_replayed_grammar_are_the_same_policy(policy: nn.Module, monkeypatch: pytest.MonkeyPatch) -> None:
     codec = Codec(CFG)
     prefix = codec.prompt("Evaluate this proposal.", reserve=CFG.max_new_tokens)
     optimizer = torch.optim.AdamW(p for p in policy.parameters() if p.requires_grad)
@@ -119,9 +111,7 @@ def test_hf_cache_and_replayed_grammar_are_the_same_policy(
     assert projected == [(CFG.group_size, 1, 256)] * len(codec.grammar)
     assert len(draws) == len(codec.grammar) and len(answers) == len(reports) == CFG.group_size
     assert len(set(reports)) > 1
-    assert all(
-        s.startswith(ROOT + "<critique>") and s.endswith(STOP + "</verification>") for s in reports
-    )
+    assert all(s.startswith(ROOT + "<critique>") and s.endswith(STOP + "</verification>") for s in reports)
     assert torch.cat([action for _, action in draws], dim=1).tolist() == answers
     logps, entropies = [], []
     for (prob, action), allowed in zip(draws, codec.grammar, strict=True):
@@ -141,13 +131,7 @@ def test_hf_cache_and_replayed_grammar_are_the_same_policy(
 def test_replay_rejects_missing_or_overlong_answers_before_projection(policy: nn.Module) -> None:
     codec = Codec(CFG)
     with projections(policy) as projected:
-        for answers in (
-            [],
-            [[]],
-            [[1], []],
-            [[2] * CFG.max_seq_len],
-            [[2] * (len(codec.grammar) + 1)],
-        ):
+        for answers in ([], [[]], [[1], []], [[2] * CFG.max_seq_len], [[2] * (len(codec.grammar) + 1)]):
             with pytest.raises(ValueError):
                 replay(policy, codec, codec.prompt("a"), answers, CFG)
         with pytest.raises(ValueError):

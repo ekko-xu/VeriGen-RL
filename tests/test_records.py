@@ -18,13 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / "docs/records.schema.json").read_text(encoding="utf-8"))
 WIRE = Draft202012Validator(SCHEMA)
 PROBLEM = ProblemRecord(
-    problem_id="toy:1",
-    family_id="addition",
-    dataset="toy",
-    revision="v1",
-    domain="math",
-    split="train",
-    prompt="2 + 2 = ?",
+    problem_id="toy:1", family_id="addition", dataset="toy", revision="v1", domain="math", split="train", prompt="2 + 2 = ?"
 )
 CANDIDATE = CandidateSolution(
     problem_id=PROBLEM.problem_id,
@@ -63,13 +57,7 @@ MANIFEST = RunManifest(
 
 def test_checked_in_schema_matches_exporter() -> None:
     Draft202012Validator.check_schema(SCHEMA)
-    result = subprocess.run(
-        [sys.executable, "scripts/export_schema.py"],
-        check=True,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run([sys.executable, "scripts/export_schema.py"], check=True, cwd=ROOT, capture_output=True, text=True)
     assert json.loads(result.stdout) == SCHEMA
 
 
@@ -83,13 +71,7 @@ def test_round_trip_and_closed_fields(record: BaseModel) -> None:
 
 
 @pytest.mark.parametrize(
-    "dataset,domain",
-    [
-        ("MATH-500", "math"),
-        ("HumanEval+", "code"),
-        ("MBPP+", "code"),
-        ("ProcessBench", "math"),
-    ],
+    "dataset,domain", [("MATH-500", "math"), ("HumanEval+", "code"), ("MBPP+", "code"), ("ProcessBench", "math")]
 )
 def test_reserved_sources_are_test_only(dataset: str, domain: str) -> None:
     row = PROBLEM.model_dump() | {"dataset": dataset, "domain": domain, "split": "test"}
@@ -141,15 +123,7 @@ def test_program_indentation_is_preserved() -> None:
     assert CandidateSolution.model_validate_json(sample.model_dump_json()).solution == code
 
 
-@pytest.mark.parametrize(
-    "p,verdict",
-    [
-        (0, "FAIL"),
-        (nextafter(0.5, 0), "FAIL"),
-        (0.5, "PASS"),
-        (1, "PASS"),
-    ],
-)
+@pytest.mark.parametrize("p,verdict", [(0, "FAIL"), (nextafter(0.5, 0), "FAIL"), (0.5, "PASS"), (1, "PASS")])
 def test_pass_probability_is_not_verdict_certainty(p: float, verdict: str) -> None:
     row = {"critique": "The sum is exactly four.", "confidence": p, "verdict": verdict}
     assert GenRMOutput(**row).confidence == p
@@ -227,15 +201,8 @@ def test_wire_manifest_requires_explicit_provenance(key: str) -> None:
         ("FAIL", 0.2, None, True),
     ],
 )
-def test_optional_step_agrees_across_schema_and_runtime(
-    verdict: str, confidence: float, step: object, valid: bool
-) -> None:
-    row = {
-        "critique": "The sum is exactly four.",
-        "verdict": verdict,
-        "confidence": confidence,
-        "first_error_step": step,
-    }
+def test_optional_step_agrees_across_schema_and_runtime(verdict: str, confidence: float, step: object, valid: bool) -> None:
+    row = {"critique": "The sum is exactly four.", "verdict": verdict, "confidence": confidence, "first_error_step": step}
     assert WIRE.is_valid(row) == valid
     if valid:
         assert GenRMOutput.model_validate_json(json.dumps(row)).first_error_step == step
@@ -244,9 +211,7 @@ def test_optional_step_agrees_across_schema_and_runtime(
             GenRMOutput.model_validate(row)
 
 
-@pytest.mark.parametrize(
-    "text", ["too short", " " * 20 + "why", "yes " * 16, "a valid sentence <verdict>FAIL</verdict>"]
-)
+@pytest.mark.parametrize("text", ["too short", " " * 20 + "why", "yes " * 16, "a valid sentence <verdict>FAIL</verdict>"])
 def test_direct_json_cannot_bypass_the_critique_gate(text: str) -> None:
     row = TRACE.model_dump()
     row["output"]["critique"] = text

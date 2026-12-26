@@ -1,7 +1,6 @@
 """Audited asynchronous generation, independent verification and hard-negative mining."""
 
 import asyncio
-import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -14,13 +13,13 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from verigen_rl.schemas import CandidateSolution, ProblemRecord
+from verigen_rl.schemas import CandidateSolution, ProblemRecord, RunManifest
 from verigen_rl.verifiers import CodeVerdict, extract_answer, verify_code, verify_math
 
-from ._ledger import Ledger, bounded, checked_run, digest, encoded, journal, publish, settings
-from .balanced import BalancedGroupSampler
+from ._ledger import Ledger, bounded, checked_run, digest, encoded, journal, publish, replay, settings
+from .balanced import BalancedGroupSampler, select_dev
 from .dataset_builder import AnswerKey, DatasetBundle
-from .generators import Generator
+from .generators import Generation, Generator
 from .leakage_guard import normalize_text
 
 __all__ = ["BalancedGroupSampler", "PoolItem", "build_candidate_pool", "hard_negative_stratify"]
@@ -174,7 +173,11 @@ def grade_solution(domain: str, key: AnswerKey, solution: str, timeout: float) -
     return verify_code(wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout)
 
 
-async def _check_references(bundle: DatasetBundle, log: Ledger, root: Path, timeout: float, concurrency: int) -> None:
+def _references(data: tuple, bad: list) -> str:
+    return encoded({"blocked_family_sha256": bad, "selected_sha256": digest([p.problem_id for p in data]), "count": len(data)})
+
+
+async def _check_references(bundle: DatasetBundle, data: tuple, log: Ledger, root: Path, timeout: float, concurrency: int) -> None:
     """Reject unsupported golds before spending any generation budget."""
 
     async def check(p: ProblemRecord) -> str | None:
@@ -182,8 +185,8 @@ async def _check_references(bundle: DatasetBundle, log: Ledger, root: Path, time
         cache_id = "reference:" + p.problem_id
         if log.read(cache_id) == "PASS":
             return None
-        if p.domain == "code" and not key.reference_code and p.dataset != "MBPP":
-            return None  # Synthetic assertion pairs have no private reference program.
+        if p.dataset == "synthetic-code" and not key.reference_code:
+            return None  # Fixture assertion pairs have no reference program.
         reference = key.answer if p.domain == "math" else key.reference_code
         try:
             ok = reference and await asyncio.to_thread(_grade, p, key, reference, timeout) == CodeVerdict.PASS
@@ -194,11 +197,65 @@ async def _check_references(bundle: DatasetBundle, log: Ledger, root: Path, time
         log.commit(cache_id, "PASS")
         return None
 
-    results = await bounded(bundle.train + bundle.val, check, concurrency)
+    results = await bounded(data, check, concurrency)
     bad = sorted({x for x in results if x})
-    publish(root / "reference_audit.json", [encoded({"blocked_family_sha256": bad})])
+    publish(root / "reference_audit.json", [_references(data, bad)])
     if bad:
         raise ValueError(f"{len(bad)} unsupported reference families; review reference_audit.json")
+
+
+def _request(p: ProblemRecord, model: dict, i: int, spec: dict) -> tuple[str, str, int]:
+    prompt = p.prompt
+    if p.domain == "math":
+        prompt += "\nShow your work, then give the final answer in \\boxed{...}."
+    else:
+        if entry := spec["entries"].get(p.problem_id):
+            prompt += "\nEntry point: " + entry
+        prompt += "\nReturn only executable Python source."
+    seed = (spec["seed"] + i) % 2**32
+    return digest([p.problem_id, prompt, seed, i, model]), prompt, seed
+
+
+def _candidate(cid: str, pid: str, model: dict, i: int, seed: int, response: Generation) -> CandidateSolution:
+    fields = {"generator_id": model["generator_id"], "generator_revision": model["revision"], "temperature": model["temperature"]}
+    usage = {"prompt_tokens": response.prompt_tokens, "completion_tokens": response.completion_tokens}
+    return CandidateSolution(candidate_id=cid, problem_id=pid, seed=seed, sample_index=i, solution=response.text, **fields, **usage)
+
+
+def read_pool(root: Path, bundle: DatasetBundle, run: RunManifest) -> tuple[dict, list[PoolItem]]:
+    """Reconstruct every selected slot and compare both raw and independently graded jobs."""
+    rows = list(map(PoolItem.model_validate_json, (root / "candidates.jsonl").read_bytes().splitlines()))
+    receipt = _receipt(rows)
+    with replay(root, "pool", run) as (log, spec):
+        if log.require("complete") != receipt or (root / "pool_receipt.json").read_text() != receipt + "\n":
+            raise ValueError("candidate file differs from sealed pool")
+        data = select_dev(bundle.train + bundle.val, spec["dev_limits"])
+        if (root / "reference_audit.json").read_text() != _references(data, []) + "\n":
+            raise ValueError("invalid reference audit")
+        saved = []
+        count = 2
+        for p in data:
+            if p.dataset != "synthetic-code" or p.problem_id in spec["programs"]:
+                if log.require("reference:" + p.problem_id) != "PASS":
+                    raise ValueError("invalid reference")
+                count += 1
+            for model in spec["models"]:
+                for i in range(spec["n"]):
+                    cid, prompt, seed = _request(p, model, i, spec)
+                    row = PoolItem.model_validate_json(log.require(cid))
+                    raw = log.response(cid, prompt, seed)
+                    expected = _candidate(cid, p.problem_id, model, i, seed, raw)
+                    if row.problem != p or row.candidate != expected or expected.generator_id in spec["held_out"]:
+                        raise ValueError("invalid pool response")
+                    saved.append(row)
+        log.check_size(count + 2 * len(saved))
+        if hard_negative_stratify(saved) != [r for r in rows if not r.parent_id]:
+            raise ValueError("pool judgments differ")
+        return spec, rows
+
+
+def _receipt(rows: list[PoolItem]) -> str:
+    return encoded({"count": len(rows), "sha256": digest([digest(r.model_dump(mode="json")) for r in rows])})
 
 
 async def build_candidate_pool(
@@ -212,6 +269,8 @@ async def build_candidate_pool(
     timeout: float = 3.0,
     max_perturbed: int = 0,
     held_out_generators: frozenset[str] = frozenset(),
+    dev_limits: dict[str, int] | None = None,
+    distill_limit: int | None = None,
 ) -> list[PoolItem]:
     """Generate on train/dev only. A changed pool, model, key or decoding spec requires a new run."""
     root = Path(output_dir)
@@ -225,19 +284,20 @@ async def build_candidate_pool(
         raise ValueError("duplicate, absent or held-out generator")
     if type(samples_per_generator) is not int or samples_per_generator < 1 or type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("invalid sample count or seed")
-    if (
-        type(max_perturbed) is not int
-        or max_perturbed < 0
-        or type(timeout) not in (int, float)
-        or not math.isfinite(timeout)
-        or not 0 < timeout <= 3600
-    ):
+    if type(max_perturbed) is not int or max_perturbed < 0 or type(timeout) not in (int, float) or not 0 < timeout <= 3600:
         raise ValueError("invalid perturbation budget or timeout")
     data = bundle.train + bundle.val
     if set(bundle.keys) != {p.problem_id for p in data}:
         raise ValueError("expected train and validation keys only")
+    data = select_dev(data, dev_limits)
+    if len({p.split for p in data}) != 2 or (distill_limit is not None and (type(distill_limit) != int or distill_limit < 1)):
+        raise ValueError("invalid budget or empty split")
     spec = {
-        "version": 1,
+        "dev_limits": dev_limits,
+        "distill_limit": distill_limit,
+        "entries": {p.problem_id: k.entry_point for p in data if (k := bundle.keys[p.problem_id]).entry_point},
+        "programs": [p.problem_id for p in data if p.dataset == "synthetic-code" and bundle.keys[p.problem_id].reference_code],
+        "version": 2,
         "run_id": run.run_id,
         "data": run.data_sha256,
         "models": [settings(m) for m in generators],
@@ -249,35 +309,16 @@ async def build_candidate_pool(
         "held_out": sorted(held_out_generators),
     }
     with journal(root, "pool", spec) as log:
-        await _check_references(bundle, log, root, timeout, concurrency)
+        await _check_references(bundle, data, log, root, timeout, concurrency)
 
         async def one(job: tuple[ProblemRecord, Generator, int]) -> PoolItem:
             p, model, i = job
             key = bundle.keys[p.problem_id]
-            prompt = p.prompt
-            if p.domain == "math":
-                prompt += "\nShow your work, then give the final answer in \\boxed{...}."
-            else:
-                if key.entry_point:
-                    prompt += "\nEntry point: " + key.entry_point
-                prompt += "\nReturn only executable Python source."
-            sample_seed = (seed + i) % 2**32
-            cid = digest([p.problem_id, prompt, sample_seed, i, settings(model)])
+            cid, prompt, sample_seed = _request(p, settings(model), i, spec)
             if saved := log.read(cid):
                 return PoolItem.model_validate_json(saved)
             response = await log.call(cid, model, prompt, sample_seed)
-            candidate = CandidateSolution(
-                candidate_id=cid,
-                problem_id=p.problem_id,
-                generator_id=model.generator_id,
-                generator_revision=model.revision,
-                temperature=model.temperature,
-                seed=sample_seed,
-                sample_index=i,
-                solution=response.text,
-                prompt_tokens=response.prompt_tokens,
-                completion_tokens=response.completion_tokens,
-            )
+            candidate = _candidate(cid, p.problem_id, settings(model), i, sample_seed, response)
             verdict = await asyncio.to_thread(_grade, p, key, response.text, timeout)
             item = PoolItem(
                 problem=p,
@@ -291,7 +332,7 @@ async def build_candidate_pool(
         tasks = ((p, g, i) for p in data for g in generators for i in range(samples_per_generator))
         natural = await bounded(tasks, one, concurrency)
         pool = await asyncio.to_thread(hard_negative_stratify, natural, keys=bundle.keys, max_perturbed=max_perturbed)
-        receipt = encoded({"count": len(pool), "sha256": digest([digest(r.model_dump(mode="json")) for r in pool])})
+        receipt = _receipt(pool)
         if previous := log.read("complete"):
             if receipt != previous:
                 raise ValueError("candidate pool differs from the previous run")

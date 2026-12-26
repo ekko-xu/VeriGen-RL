@@ -31,6 +31,8 @@ uv run --extra cpu pytest -q
 
 ```yaml
 samples: 5
+dev_limits: {MBPP: 374, MATH: 800, GSM8K: 300}
+distill_limit: 2000
 held_out: [solver-ood]
 generators:
   - {generator_id: solver-a, model: solver-a, revision: SNAPSHOT_A, base_url: "http://127.0.0.1:8001/v1"}
@@ -38,6 +40,10 @@ generators:
 teacher: {generator_id: teacher, model: teacher, revision: SNAPSHOT_T, base_url: "http://127.0.0.1:8003/v1"}
 ood: {generator_id: solver-ood, model: solver-ood, revision: SNAPSHOT_OOD, base_url: "http://127.0.0.1:8004/v1"}
 ```
+
+两个可选上限省略或写 `null` 时使用全量。先对三池做完整泄漏审计，公开切分文件始终保留全部合规题。`dev_limits` 按数据集限制训练和验证合计题数，未列的数据集不限。先按切分比例分配名额，再按题族哈希顺序取整族，不拆族、不补重复题，实际数量可能更少。`reference_audit.json` 绑定所选题号的有序摘要和数量。训练和恢复时重审三池，重建所选题、每个采样位置和教师请求，逐项比对 SQLite 和文件。
+
+`distill_limit` 只限制教师看到的训练候选数，排除超时，主实验排除扰动。按 PASS / HARD_FAIL / EASY_FAIL 的 50% / 35% / 15% 分配，在每类中均衡生成器。某类不够时，蒸馏把剩余名额按权重分给有库存的类别，实际分布见 `distill_report.json`。Arm 4 仍严格要求库存。各数据集上限与蒸馏上限都须为正整数，随采样和蒸馏配置写入 JSON、SQLite 和阶段摘要。开始采样后改任一预算必须开新运行目录。
 
 ```bash
 prep=(.venv/bin/python scripts/run_4090_pipeline.py --run-dir "$R" --cache-dir "$W/sources" --providers "$W/providers.yaml")
@@ -53,7 +59,16 @@ cat "$R/data/distill_report.json"
 
 ## 3. 隔离测试输入
 
-模型配置、训练数据、提示和干预规则冻结后再封存外部评测包，不让训练命令读取其中标签。三个 UTF-8 JSONL 的题号须精确匹配 `$R/data/test.jsonl`。每个 key 的来源与官方版本要另行留证。此仓库不分发正式题解，不提供官方隐藏测试的自动转换器。
+模型配置、训练数据、提示和干预规则冻结后再封存外部评测包，不让训练命令读取其中标签。三个 UTF-8 JSONL 的题号须精确匹配 `$R/data/test.jsonl`。每个 key 的来源与官方版本要另行留证。仓库不分发正式题解。完成 `prepare-data` 后即可在获准的机器上单独导出判题键，训练代码不导入导出器。只在私有 `$H` 取回评测字段，不调用推理服务。
+
+```bash
+umask 077
+.venv/bin/python scripts/export_holdout_keys.py --run-dir "$R" --sources-dir "$W/sources" --holdout "$H"
+```
+
+`$R`、`$W/sources` 与 `$H` 归本人、权限 0700。导出目标须在仓库外，和运行目录、来源目录相互独立。有完整原始下载文件时可加 `--offline`。入口核对固定版本、文件摘要和题面投影。两份 HF 官方代码集把断言合并在 `test` 字段，按 [EvalPlus 官方发布包](https://github.com/evalplus/evalplus) HumanEvalPlus v0.1.10 与 MbppPlus v0.2.0 的基础输入逐项识别，保留 HF 全部断言。基础层和增强层分别在沙箱执行。数学答案自检，ProcessBench 保留步骤顺序及首错下标。缺项或参考程序失败时保留私有诊断，不发布判题键。成功后检查 `export.json`，含两份文件的摘要、覆盖和适配说明。已有成功文件不得覆写。
+
+导出兼容性检查给每个参考程序 120 秒、512 MiB，组合列表特例为 1,536 MiB。候选仍按原来的 3 秒、256 MiB 判题。大用例可能超时或超内存，须在正式运行前核查，超时不得充当负例。一个参考程序的动态求值已替换为受限整数运算，另有多根、复数及官方增强输入为空的适配。后者采用 HF 的另一条独立官方断言。此检查不产生官方 EvalPlus 成绩。
 
 | 文件 | 格式与数量 |
 | --- | --- |
@@ -104,6 +119,10 @@ job=(.venv/bin/python scripts/run_4090_pipeline.py --run-dir "$R" --model-path "
 `eval-all` 自动建立没有训练更新的 Arm 0。各臂顺序加载。预检用合成的满长输入、真实 4B 权重和双 LoRA 做完整 8 × 2,048 压力探测。仅当设备、版本、配置、快照与 Git 提交一致，回执在 6 小时内，且三个显存读数均低于 20,000,000,000 字节，才放行长跑。需要检查 DeepSeek 凭据可加 `--need-key`。单独执行 `--checks-only` 要另用空目录，只返回静态状态。
 
 ## 5. 排期与止损
+
+示例预算假定清理后 MBPP 剩 237 题，另取 MATH 800 题、GSM8K 300 题。候选请求共 1,337 × 2 × 5 = 13,370 次，教师每条一次，最多 2,000 次。若批评通过率为 25%，预计约 500 条通过，仍要检查去重、长度与类别。Arm 4 的 200 组至少需要 100 条通过、70 条自然困难错解和 30 条简单错解。OOD 单独需要 16,672 次回环调用。
+
+假定生成和 OOD 每次输入 256 token、教师 1,024 token、输出每次最多 512 token，开发两阶段约需 547 万输入、至多 787 万输出 token。将每阶段输入和输出百万 token 数分别乘以后端对应单价再相加，另计重试。实际以用量账本为准。
 
 以下是预算方法，**没有把估算当作实测**。先从实际日志取得吞吐再换算。请求耗时取决于服务限流，RL 的重试和输出长度也会改变总量。不能承诺一晚完成。
 

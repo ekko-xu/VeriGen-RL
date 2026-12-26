@@ -47,9 +47,7 @@ def policy() -> PeftModelForCausalLM:
         ({"model_path": "no-such-snapshot"}, "local weights"),
     ],
 )
-def test_worker_rejects_before_launch(
-    tmp_path: Path, policy: PeftModelForCausalLM, change: dict, reason: str
-) -> None:
+def test_worker_rejects_before_launch(tmp_path: Path, policy: PeftModelForCausalLM, change: dict, reason: str) -> None:
     config = {
         "python": sys.executable,
         "model_path": str(tmp_path),

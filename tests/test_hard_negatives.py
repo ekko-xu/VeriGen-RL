@@ -14,22 +14,10 @@ STEP = "Step 1: 2 + 2 = 4\n" + RIGHT
 
 
 def item(
-    i: int,
-    solution: str,
-    verdict: CodeVerdict = EASY,
-    *,
-    pid: str = "p",
-    split: str = "train",
-    domain: str = "math",
+    i: int, solution: str, verdict: CodeVerdict = EASY, *, pid: str = "p", split: str = "train", domain: str = "math"
 ) -> PoolItem:
     problem = ProblemRecord(
-        problem_id=pid,
-        family_id=pid,
-        dataset="fixture",
-        revision="1",
-        split=split,
-        domain=domain,
-        prompt="Compute two plus two.",
+        problem_id=pid, family_id=pid, dataset="fixture", revision="1", split=split, domain=domain, prompt="Compute two plus two."
     )
     candidate = CandidateSolution(
         candidate_id=f"{split}-{pid}-{i}",
@@ -43,12 +31,7 @@ def item(
         prompt_tokens=7,
         completion_tokens=9,
     )
-    return PoolItem(
-        problem=problem,
-        candidate=candidate,
-        verdict=verdict,
-        hard_source="natural_hard" if verdict == HARD else None,
-    )
+    return PoolItem(problem=problem, candidate=candidate, verdict=verdict, hard_source="natural_hard" if verdict == HARD else None)
 
 
 def test_majority_is_per_question_normalized_and_strict() -> None:
@@ -77,17 +60,7 @@ def test_local_arithmetic_error_suffices_without_majority(step: str) -> None:
     assert hard_negative_stratify([no_error, item(1, RIGHT, PASS)])[0].verdict == EASY
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "5",
-        r"\boxed{}",
-        r"\boxed{1/0}",
-        r"\boxed{nonsense}",
-        WRONG + " extra",
-        WRONG + " " + WRONG,
-    ],
-)
+@pytest.mark.parametrize("answer", ["5", r"\boxed{}", r"\boxed{1/0}", r"\boxed{nonsense}", WRONG + " extra", WRONG + " " + WRONG])
 def test_bad_format_or_undefined_answer_blocks_even_an_obvious_step_error(answer: str) -> None:
     row = item(0, "2 + 2 = 5\n" + answer)
     assert hard_negative_stratify([row])[0].verdict == EASY

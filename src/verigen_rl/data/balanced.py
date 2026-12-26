@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from random import Random
 from typing import TYPE_CHECKING
 
+from verigen_rl.schemas import ProblemRecord
 from verigen_rl.verifiers import CodeVerdict
 
 from ._ledger import digest
@@ -28,6 +29,27 @@ def _quotas(size: int) -> dict[CodeVerdict, int]:
     for verdict in priority[: size - sum(counts.values())]:
         counts[verdict] += 1
     return counts
+
+
+def select_dev(rows: tuple[ProblemRecord, ...], limits: dict[str, int] | None) -> tuple[ProblemRecord, ...]:
+    """Allocate dataset caps proportionally by split, taking whole families in hash order."""
+    if limits is None:
+        return rows
+    if type(limits) != dict or limits.keys() - {p.dataset for p in rows} or any(type(n) != int or n < 1 for n in limits.values()):
+        raise ValueError("invalid dev_limits")
+    keep = set()
+    for name, cap in limits.items():
+        group = [p for p in rows if p.dataset == name]
+        cap = min(cap, len(group))
+        val = sum(p.split == "validation" for p in group)
+        n = min(cap - 1, max(int(cap > 1 and val > 0), round(cap * val / len(group))))
+        for split, quota in (("validation", n), ("train", cap - n)):
+            sizes = Counter(p.family_id for p in group if p.split == split)
+            for family in sorted(sizes, key=lambda f: digest([name, f])):
+                if sizes[family] <= quota:
+                    keep.add((name, family))
+                    quota -= sizes[family]
+    return tuple(p for p in rows if p.dataset not in limits or (p.dataset, p.family_id) in keep)
 
 
 class BalancedGroupSampler:
@@ -70,12 +92,16 @@ class BalancedGroupSampler:
         self._batch = 0
         self.last_stats: dict = {}
 
-    def sample(self, size: int) -> list[PoolItem]:
+    def sample(self, size: int, *, distillation: bool = False) -> list[PoolItem]:
         """Fairly share each verdict quota, exhausting natural hard rows first."""
         quotas = _quotas(size)
         inventory = {key: {g: len(items) for g, items in bucket.items()} for key, bucket in self._bins.items()}
         available = {key: sum(counts.values()) for key, counts in inventory.items()}
         available[CodeVerdict.HARD_FAIL] += available[_PERTURBED]
+        if distillation and sum(available[v] for v in quotas) >= size:
+            quotas = {v: min(n, available[v]) for v, n in quotas.items()}
+            for _ in range(size - sum(quotas.values())):
+                quotas[min((v for v in quotas if quotas[v] < available[v]), key=lambda v: quotas[v] / _WEIGHTS[v])] += 1
         # Preflight all quotas before consuming either inventory or RNG state.
         for label, quota in quotas.items():
             if available[label] < quota:

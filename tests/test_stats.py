@@ -72,17 +72,14 @@ def test_reject_invalid_probability(p):
         metrics([1], [p], [0])
 
 
-@pytest.mark.parametrize(
-    "y,p,h", [([], [], []), ([1], [], [0]), ([1], [0], [1]), ([2], [0.5], [0]), ([0], [0.5], [-1])]
-)
+@pytest.mark.parametrize("y,p,h", [([], [], []), ([1], [], [0]), ([1], [0], [1]), ([2], [0.5], [0]), ([0], [0.5], [-1])])
 def test_reject_bad_labels(y, p, h):
     with pytest.raises(ValueError):
         metrics(y, p, h)
 
 
 @pytest.mark.parametrize(
-    "b,c,expected",
-    [(0, 0, 1), (1, 0, 1), (6, 0, 1 / 32), (9, 1, 22 / 1024), (10, 2, 158 / 4096), (400, 400, 1)],
+    "b,c,expected", [(0, 0, 1), (1, 0, 1), (6, 0, 1 / 32), (9, 1, 22 / 1024), (10, 2, 158 / 4096), (400, 400, 1)]
 )
 def test_mcnemar_exact_symmetry(b, c, expected):
     assert mcnemar_exact(b, c) == mcnemar_exact(c, b) == expected
@@ -111,26 +108,14 @@ def test_sampling_unit_is_the_whole_problem_and_pairs_stay_together():
 
 
 def test_one_cluster_per_stratum_is_fixed_in_every_replicate():
-    summary = paired_means(
-        ["x", "x", "y"],
-        [("math", "a"), ("math", "a"), ("math", "b")],
-        [0, 0, 0],
-        [1, 0, 1],
-        n_boot=200,
-    )
+    summary = paired_means(["x", "x", "y"], [("math", "a"), ("math", "a"), ("math", "b")], [0, 0, 0], [1, 0, 1], n_boot=200)
     assert summary["estimate"] == summary["delta"] == 2 / 3
     assert summary["delta_ci"] == [2 / 3, 2 / 3]
 
 
 def test_paired_valid_support_applies_only_to_probability_metrics():
     results = paired_metrics(
-        ["x"] * 4,
-        ["math"] * 4,
-        [1, 1, 0, 0],
-        [0, 0, 1, 0],
-        [0.8, None, 0.7, 0.3],
-        [0.9, 0.9, None, 0.4],
-        n_boot=100,
+        ["x"] * 4, ["math"] * 4, [1, 1, 0, 0], [0, 0, 1, 0], [0.8, None, 0.7, 0.3], [0.9, 0.9, None, 0.4], n_boot=100
     )
     assert results["brier"]["base"] == pytest.approx((0.04 + 0.09) / 2)
     assert results["brier"]["estimate"] == pytest.approx((0.01 + 0.16) / 2)
@@ -189,9 +174,7 @@ def test_nominal_coverage_under_known_stratified_sampling_law():
     covered = 0
     for seed in range(128):
         outcomes = 0.8 * rng.random(64)[ids] + 0.2 * strata
-        ci = paired_means(ids, strata, np.zeros(len(ids)), outcomes, seed=seed, n_boot=600)[
-            "delta_ci"
-        ]
+        ci = paired_means(ids, strata, np.zeros(len(ids)), outcomes, seed=seed, n_boot=600)["delta_ci"]
         covered += ci[0] <= 0.5 <= ci[1]
     assert 0.88 <= covered / 128 <= 0.995
 
