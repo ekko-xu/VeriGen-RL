@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from verigen_rl.schemas.records import BenchmarkManifest, RunManifest, read_manifest
 
-from .generators import Generation, Generator
+from .generators import Generation, Generator, OpenAICompatibleGenerator, check_training_host
 from .leakage_guard import assert_zero_leakage
 
 if TYPE_CHECKING:
@@ -97,6 +97,8 @@ def settings(model: Generator) -> dict:
         k: getattr(model, k, None)
         for k in ("generator_id", "revision", "temperature", "max_new_tokens", "model_path", "token_field", "send_seed", "device")
     }
+    if isinstance(model, OpenAICompatibleGenerator):
+        info["send_temperature"] = model.send_temperature
     if isinstance(getattr(model, "model", None), str):
         info["api_model"] = model.model
     info["endpoint_sha256"] = digest(getattr(model, "base_url", None))
@@ -137,6 +139,8 @@ class Ledger:
         self.db.execute("INSERT INTO jobs VALUES (?,?,?)", (self.stage, key, payload))
 
     async def call(self, key: str, model: Generator, prompt: str, seed: int) -> Generation:
+        if self.stage != "ood" and isinstance(model, OpenAICompatibleGenerator):
+            check_training_host(model.host)
         request = "raw:" + digest([key, prompt, seed])
         if cached := self.read(request):
             return Generation(**json.loads(cached))
@@ -161,8 +165,7 @@ def journal(path: Path, stage: str, config: dict) -> Iterator[Ledger]:
     """One process at a time, many asynchronous requests within the writer."""
     with (path / ".writer.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        db = sqlite3.connect(path / "ledger.sqlite", isolation_level=None)
-        try:
+        with closing(sqlite3.connect(path / "ledger.sqlite", isolation_level=None)) as db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("CREATE TABLE IF NOT EXISTS jobs(stage TEXT,id TEXT,payload TEXT,PRIMARY KEY(stage,id))")
             ledger = Ledger(db, stage)
@@ -174,14 +177,12 @@ def journal(path: Path, stage: str, config: dict) -> Iterator[Ledger]:
                 raise ValueError(f"{stage} config changed; choose a fresh directory")
             publish(path / f"{stage}_config.json", [spec])
             yield ledger
-        finally:
-            db.close()
 
 
 async def bounded[T, R](jobs: Iterable[T], fn: Callable[[T], Awaitable[R]], concurrency: int) -> list[R]:
     """Bound outstanding tasks, retain deterministic order and drain on failure."""
-    if type(concurrency) is not int or concurrency < 1:
-        raise ValueError("concurrency must be positive")
+    if type(concurrency) is not int or not 1 <= concurrency <= 32:
+        raise ValueError("concurrency must be in [1, 32]")
     source = iter(enumerate(jobs))
     rows: dict[int, R] = {}
 

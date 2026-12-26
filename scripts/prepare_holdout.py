@@ -1,4 +1,4 @@
-"""Validate a private OOD export. Only explicit --sample contacts a loopback chat endpoint."""
+"""Validate a private OOD export. Remote HTTPS requires --sample --allow-remote-ood."""
 
 import argparse
 import ast
@@ -7,16 +7,17 @@ import fcntl
 import json
 import os
 import re
+import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import httpx
-import yaml
 
 from verigen_rl.data import AnswerKey, OpenAICompatibleGenerator
-from verigen_rl.data._ledger import bounded, digest, journal, settings
+from verigen_rl.data._ledger import Ledger, bounded, digest, encoded, journal, settings
 from verigen_rl.data.dataset_builder import _SOURCES, _TRAIN
 from verigen_rl.schemas import CandidateSolution, ProblemRecord
 from verigen_rl.schemas.records import read_manifest
@@ -26,12 +27,17 @@ from verigen_rl.verifiers import verify_math
 from verigen_rl.verifiers.code_verifier import _suite
 
 if __package__:
-    from .run_4090_pipeline import FILES, PREP, provider
+    from .provider_config import LOOPBACK, SYNTHETIC, check_ood, load_yaml, pooled, provider, validate
+    from .provider_config import concurrency as request_limit
+    from .provider_config import reserved as _reserved
+    from .run_4090_pipeline import FILES, PREP
 else:
-    from run_4090_pipeline import FILES, PREP, provider
+    from provider_config import LOOPBACK, SYNTHETIC, check_ood, load_yaml, pooled, provider, validate
+    from provider_config import concurrency as request_limit
+    from provider_config import reserved as _reserved
+    from run_4090_pipeline import FILES, PREP
 
 SLOTS = range(16)
-SYNTHETIC = re.compile("fixture|synthetic|smoke|tiny|mock|dummy|random", re.IGNORECASE)
 
 
 def _object(pairs: list[tuple]) -> dict:
@@ -59,23 +65,6 @@ def _sources(test: list[ProblemRecord]) -> dict:
         if not re.fullmatch("[0-9a-f]{64}", p.revision) or snapshots.setdefault(p.dataset, p.revision) != p.revision:
             raise ValueError("inconsistent held-out source digest")
     return snapshots
-
-
-def _reserved(pool: dict, teacher: dict) -> tuple[set[str], set[str]]:
-    seen = set()
-    if not pool["models"]:
-        raise ValueError("missing sampling providers")
-    for model in [*pool["models"], teacher["teacher"]]:
-        ids = {model["generator_id"], model.get("api_model") or model["generator_id"]}
-        if model["backend"] not in {"OpenAICompatibleGenerator", "TransformersGenerator"} or any(
-            SYNTHETIC.search(k) for k in (*ids, model["revision"], model.get("model_path") or "")
-        ):
-            raise ValueError("synthetic upstream provider")
-        seen.update(k.casefold() for k in ids)
-    held = set(pool["held_out"])
-    if not held or any(not k or k.casefold() in seen or SYNTHETIC.search(k) for k in held):
-        raise ValueError("reserve a generator distinct from training and teacher")
-    return held, seen
 
 
 def _upstream(root: Path) -> tuple:
@@ -148,38 +137,56 @@ def _check_pool(rows: Iterable[CandidateSolution], public: dict, held: set[str])
         raise ValueError("incomplete 16-slot pool")
 
 
-def _provider(path: Path, held: set[str], used: set[str]) -> OpenAICompatibleGenerator:
-    spec = yaml.safe_load(path.read_text())["ood"]
-    if "client" in spec or "api_key" in spec:
-        raise ValueError("only environment key names via key_env are allowed")
-    url = httpx.URL(spec["base_url"])
-    if url.host not in {"127.0.0.1", "::1"}:
-        raise ValueError("OOD sampling requires a literal loopback endpoint")
-    model = provider(spec)
-    if (
-        model.generator_id not in held
-        or (model.model or model.generator_id).casefold() in used
-        or any(SYNTHETIC.search(x) for x in (model.generator_id, model.model or "", model.revision))
-    ):
-        raise ValueError("unexpected OOD provider")
+def _provider(
+    path: Path | dict, held: set[str], used: set[str], *, allow_remote_ood: bool = False, resolve: bool = True
+) -> OpenAICompatibleGenerator:
+    cfg = load_yaml(path) if isinstance(path, Path) else path
+    if cfg.keys() & {"generators", "teacher"}:
+        validate(cfg, require_ood=True)
+    model = provider(cfg.get("ood"), ood=True, allow_remote_ood=allow_remote_ood, resolve=resolve)
+    check_ood(model, held, used)
     return model
 
 
-async def _sample(folder: Path, public: dict, model: OpenAICompatibleGenerator, inputs: dict) -> list[CandidateSolution]:
+def _config(model: OpenAICompatibleGenerator, inputs: dict, concurrency: int) -> dict:
+    host = httpx.URL(model.base_url).host
+    return {
+        "provider": settings(model),
+        "inputs": inputs,
+        "version": 2,
+        "concurrency": concurrency,
+        "remote_ood": host not in LOOPBACK,
+        "endpoint_host": host,
+    }
+
+
+def _request(p: ProblemRecord, i: int, identity: dict) -> tuple[str, str, int]:
+    instruction = r"Show your work and end with \boxed{...}." if p.domain == "math" else "Return only executable Python source."
+    prompt = p.prompt + "\n" + instruction
+    cid = digest([p.problem_id, prompt, i, identity])
+    return cid, prompt, int(cid[:8], 16)
+
+
+async def _sample(
+    folder: Path,
+    public: dict,
+    model: OpenAICompatibleGenerator,
+    inputs: dict,
+    *,
+    concurrency: int = 4,
+    allow_remote_ood: bool = False,
+) -> list[CandidateSolution]:
     """Only the public question and a fixed domain instruction enter a request."""
-    identity = settings(model)
+    config = _config(model, inputs, concurrency)
+    if config["remote_ood"] and not (allow_remote_ood and model.api_key and httpx.URL(model.base_url).scheme == "https"):
+        raise ValueError("remote OOD requires explicit opt-in, HTTPS and credentials")
     count = 0
-    with journal(folder, "ood", {"provider": identity, "inputs": inputs, "version": 1}) as log:
+    with journal(folder, "ood", config) as log:
 
         async def generate(pair: tuple[ProblemRecord, int]) -> CandidateSolution:
             nonlocal count
             p, i = pair
-            instruction = (
-                r"Show your work and end with \boxed{...}." if p.domain == "math" else "Return only executable Python source."
-            )
-            prompt = p.prompt + "\n" + instruction
-            cid = digest([p.problem_id, prompt, i, identity])
-            seed = int(cid[:8], 16)
+            cid, prompt, seed = _request(p, i, config["provider"])
             response = await log.call(cid, model, prompt, seed)
             count += 1
             if count % 32 == 0:
@@ -197,7 +204,42 @@ async def _sample(folder: Path, public: dict, model: OpenAICompatibleGenerator, 
                 completion_tokens=response.completion_tokens,
             )
 
-        return await bounded(((p, i) for p in public.values() for i in SLOTS), generate, 4)
+        async with pooled([model], concurrency):
+            return await bounded(((p, i) for p in public.values() for i in SLOTS), generate, concurrency)
+
+
+def _sampling_record(folder: Path, inputs: dict, public: dict, samples: list[CandidateSolution], expected: dict | None) -> dict:
+    """Recover provenance after pool publication, including a restart without credentials."""
+    path, ledger = folder / "ood_config.json", folder / "ledger.sqlite"
+    if not path.exists() and not ledger.exists():
+        if expected:
+            raise ValueError("cannot assign a provider to a pre-existing unjournaled pool")
+        return {}  # Separately supplied, offline export.
+    config = json.loads(path.read_bytes(), object_pairs_hook=_object)
+    if config["inputs"] != inputs or (expected is not None and config != expected):
+        raise ValueError("OOD config changed")
+    with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        log = Ledger(db, "ood")
+        if log.require("config") != encoded(config):
+            raise ValueError("OOD config differs from journal")
+        log.check_size(len(samples) + 1)
+        model = config["provider"]
+        for c in samples:
+            cid, prompt, seed = _request(public[c.problem_id], c.sample_index, model)
+            raw = log.response(cid, prompt, seed)
+            if (c.candidate_id, c.seed, c.solution, c.prompt_tokens, c.completion_tokens) != (
+                cid,
+                seed,
+                raw.text,
+                raw.prompt_tokens,
+                raw.completion_tokens,
+            ) or (c.generator_id, c.generator_revision, c.temperature) != (
+                model["generator_id"],
+                model["revision"],
+                model["temperature"],
+            ):
+                raise ValueError("OOD pool differs from journal")
+    return {"remote_ood": config["remote_ood"], "endpoint_host": config["endpoint_host"], "ood_config_sha256": checksum(path)}
 
 
 def _write_pool(path: Path, rows: list[CandidateSolution]) -> None:
@@ -209,7 +251,7 @@ def _write_pool(path: Path, rows: list[CandidateSolution]) -> None:
         os.link(f.name, path)
 
 
-def prepare(root: Path, folder: Path, providers: Path | None) -> None:
+def prepare(root: Path, folder: Path, providers: Path | None, *, allow_remote_ood: bool = False) -> None:
     """Publish at most one immutable manifest and never replace supplied private files."""
     test, sources, held, used = _upstream(root)
     upstream = root / "distill-sft/manifest.json"
@@ -217,16 +259,25 @@ def prepare(root: Path, folder: Path, providers: Path | None) -> None:
     manifest, pool = folder / "manifest.json", folder / "pool.jsonl"
     files = {name: checksum(folder / name) for name in ("keys.jsonl", "process.jsonl")}
     public = _check_keys(folder, test)
-    if providers is not None and not pool.exists() and not manifest.exists():
-        model = _provider(providers, held, used)
-        samples = asyncio.run(_sample(folder, public, model, {"distill": receipt, **files}))
-        _check_pool(samples, public, held)
-        _write_pool(pool, samples)
+    inputs = {"distill": receipt, **files}
+    expected = None
+    if providers is not None:
+        cfg = load_yaml(providers)
+        n = request_limit(cfg)
+        missing = not pool.exists() and not manifest.exists()
+        model = _provider(cfg, held, used, allow_remote_ood=allow_remote_ood, resolve=missing)
+        expected = _config(model, inputs, n)
+        if missing:
+            samples = asyncio.run(_sample(folder, public, model, inputs, concurrency=n, allow_remote_ood=allow_remote_ood))
+            _check_pool(samples, public, held)
+            _write_pool(pool, samples)
     files[pool.name] = checksum(pool)
-    _check_pool((CandidateSolution.model_validate(r) for r in _rows(pool)), public, held)
+    samples = [CandidateSolution.model_validate(r) for r in _rows(pool)]
+    _check_pool(samples, public, held)
+    provenance = _sampling_record(folder, inputs, public, samples, expected)
     if any(checksum(folder / name) != sha for name, sha in files.items()) or checksum(upstream) != receipt:
         raise ValueError("inputs changed during preparation")
-    record = {"mode": "benchmark", "files": files, "sources": sources, "distill_sha256": receipt}
+    record = {"mode": "benchmark", "files": files, "sources": sources, "distill_sha256": receipt, **provenance}
     if manifest.exists():
         if json.loads(manifest.read_bytes()) != record:
             raise ValueError("existing holdout receipt differs")
@@ -241,7 +292,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--holdout", type=Path, required=True)
     parser.add_argument("--sample", action="store_true", help="generate only a missing pool using providers.ood")
     parser.add_argument("--providers", type=Path)
+    parser.add_argument("--allow-remote-ood", action="store_true", help="permit evaluation-only HTTPS sampling using key_env")
     args = parser.parse_args(argv)
+    if args.allow_remote_ood and not args.sample:
+        parser.error("--allow-remote-ood requires --sample and --providers")
     if bool(args.providers) != args.sample:
         parser.error("--sample and --providers must be supplied together")
     root, folder = args.run_dir.resolve(), args.holdout.resolve()
@@ -254,7 +308,7 @@ def main(argv: list[str] | None = None) -> None:
         raise ValueError("refuse redirected holdout inputs")
     with (folder / ".prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        prepare(root, folder, args.providers if args.sample else None)
+        prepare(root, folder, args.providers, allow_remote_ood=args.allow_remote_ood)
 
 
 if __name__ == "__main__":

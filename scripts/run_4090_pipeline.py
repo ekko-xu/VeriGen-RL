@@ -12,9 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 
-import yaml
-
-from verigen_rl.data import OpenAICompatibleGenerator, PoolItem, build_candidate_pool, build_dataset, distill_sft
+from verigen_rl.data import PoolItem, build_candidate_pool, build_dataset, distill_sft
 from verigen_rl.data._ledger import digest
 from verigen_rl.data.dataset_builder import _standard
 from verigen_rl.data.fixture import FixtureGenerator, FixtureTeacher, fixture_bundle
@@ -26,9 +24,11 @@ from verigen_rl.utils.seal import DEPS, checksum, seal, verify
 if __package__:
     from . import preflight_4090
     from .evaluate_pool import evaluate
+    from .provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
 else:
     import preflight_4090
     from evaluate_pool import evaluate
+    from provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
 
 ROOT = Path(__file__).resolve().parents[1]
 PREP = ("prepare-data", "sample-pool", "distill-sft")
@@ -41,28 +41,24 @@ FILES = {
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--run-dir", type=Path)
+    parser.add_argument("--check-providers", action="store_true", help="validate --providers offline and report env presence")
     for flag in ("model-path", "cache-dir", "preflight", "providers", "holdout", "exclude-families"):
         parser.add_argument("--" + flag, type=Path)
     parser.add_argument("--fetch", action="store_true", help="Populate missing public source snapshots")
     parser.add_argument("--smoke", action="store_true", help="Only local fixture and tiny Qwen3")
     parser.add_argument("--shared", action="store_true")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd")
     for name in (*PREP, "eval-all", "build-report"):
         sub.add_parser(name)
     sub.add_parser("train-arm").add_argument("--arm", choices=ARMS[1:], required=True)
-    return parser.parse_args(argv)
-
-
-def provider(spec: dict) -> OpenAICompatibleGenerator:
-    """Credentials are resolved only after a verified cache miss and never serialized."""
-    options = spec.copy()
-    key = options.pop("key_env", None)
-    if "api_key" in options:
-        raise ValueError("credential values must not be stored in YAML")
-    if key and not os.getenv(key):
-        raise ValueError(f"missing {key}")
-    return OpenAICompatibleGenerator(**options, api_key=os.getenv(key) if key else None)
+    args = parser.parse_args(argv)
+    if args.check_providers:
+        if not args.providers or args.cmd or args.smoke or args.fetch:
+            parser.error("--check-providers requires --providers and no execution stage")
+    elif not args.run_dir or not args.cmd:
+        parser.error("--run-dir and a stage are required")
+    return args
 
 
 class Pipeline:
@@ -104,7 +100,7 @@ class Pipeline:
                 if not a.providers:
                     raise ValueError("--providers required")
                 spec["providers"] = checksum(a.providers)
-                options = yaml.safe_load(a.providers.read_text())
+                options = load_yaml(a.providers)
                 spec["budget"] = {k: options.get(k) for k in ("dev_limits", "distill_limit")}
         if stage.startswith("arm"):
             if not a.smoke and not a.model_path:
@@ -129,29 +125,38 @@ class Pipeline:
             if read_manifest(root / "run_manifest.json").mode != self.mode:
                 raise ValueError("expected complete pinned snapshots for all seven sources")
             return
+        providers = {} if a.smoke else load_yaml(a.providers)
+        if not a.smoke:
+            validate(providers)  # Both roles must satisfy the OpenAI non-distillation policy before any call.
+            if checksum(a.providers) != spec["providers"]:
+                raise ValueError("provider configuration changed")
         bundle = self.bundle or (fixture_bundle() if a.smoke else _standard(a.cache_dir, True, 0.1, 0, exclude))
-        providers = {} if a.smoke else yaml.safe_load(a.providers.read_text())
+        asyncio.run(self._generate(stage, spec, providers, bundle))
+
+    async def _generate(self, stage: str, spec: dict, providers: dict, bundle) -> None:
+        """One bounded pool for all requests in the stage, including retries."""
+        root, smoke = self.data, self.args.smoke
+        n = concurrency(providers)
+        budget = spec.get("budget", {})
         if stage == "sample-pool":
-            gens = [FixtureGenerator("smoke")] if a.smoke else [provider(g) for g in providers["generators"]]
-            unseen = frozenset(["fixture-ood"] if a.smoke else providers["held_out"])
-            if not unseen:
-                raise ValueError("reserve an OOD generator")
-            asyncio.run(
-                build_candidate_pool(
+            gens = [FixtureGenerator("smoke")] if smoke else [provider(g) for g in providers["generators"]]
+            unseen = frozenset(["fixture-ood"] if smoke else providers["held_out"])
+            async with pooled(gens, n):
+                await build_candidate_pool(
                     bundle,
                     gens,
                     root,
                     held_out_generators=unseen,
                     samples_per_generator=providers.get("samples", 5),
-                    **spec.get("budget", {}),
+                    concurrency=n,
+                    **budget,
                 )
-            )
         else:
-            teacher = FixtureTeacher() if a.smoke else provider(providers["teacher"])
+            teacher = FixtureTeacher() if smoke else provider(providers["teacher"])
             rows = map(PoolItem.model_validate_json, (root / "candidates.jsonl").read_bytes().splitlines())
-            report = asyncio.run(
-                distill_sft(bundle, [r for r in rows if r.problem.split == "train"], teacher, root, **spec.get("budget", {}))
-            )
+            train = [r for r in rows if r.problem.split == "train"]
+            async with pooled([teacher], n):
+                report = await distill_sft(bundle, train, teacher, root, concurrency=n, **budget)
             if not report["accepted"]:
                 raise ValueError("teacher produced no valid supervision")
 
@@ -220,7 +225,9 @@ class Pipeline:
         parents = {}
         seen = set()
         for dep in DEPS[stage]:
-            verify(self.root, dep, self.mode, seen)
+            parent = verify(self.root, dep, self.mode, seen)
+            if stage in PREP and parent["config_sha256"] != digest(self.config(dep)):
+                raise ValueError(f"changed configuration since {dep}, choose a new run directory")
             parents[dep] = checksum(self.root / dep / "manifest.json")
         run_state = self.root / ".state"
         run_state.mkdir(exist_ok=True)
@@ -285,6 +292,12 @@ class Pipeline:
 def main(argv: list[str] | None = None) -> None:
     os.umask(0o077)
     args = parse(argv)
+    if args.check_providers:
+        presence = check_providers(args.providers)
+        print(json.dumps({"valid": True, "env_present": presence}, sort_keys=True), flush=True)
+        if not all(presence.values()):
+            raise SystemExit(1)
+        return
     Pipeline(args).execute([f"arm{ARMS.index(args.arm)}" if args.cmd == "train-arm" else args.cmd])
 
 

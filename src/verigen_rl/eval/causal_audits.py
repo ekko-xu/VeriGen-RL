@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 from verigen_rl.data import AnswerKey
-from verigen_rl.data.candidate_pool import grade_solution
+from verigen_rl.data.candidate_pool import LIMITS, grade_solution
 from verigen_rl.verifiers import CodeVerdict
 
 from .tts_evaluator import _check
@@ -17,9 +17,10 @@ _REVERSE = (
 )
 
 
-def regrade(domain: str, solution: str, key: AnswerKey, *, timeout: float = 3.0) -> int | None:
+def regrade(domain: str, solution: str, key: AnswerKey, *, timeout: float | None = None) -> int | None:
     """Independently rejudge one solver response. A timeout has no binary label."""
-    verdict = grade_solution(domain, key, solution, timeout)
+    limits = LIMITS[domain]
+    verdict = grade_solution(domain, key, solution, **(limits if timeout is None else limits | {"timeout": timeout}))
     return None if verdict == CodeVerdict.TIMEOUT else int(verdict == CodeVerdict.PASS)
 
 
@@ -35,25 +36,17 @@ def run_audits(rows: list[dict], judge: Judge, solve: Solver | None, keys: dict[
         _check(r)
     records = []
     for r in rows:
+        if r["label"] is None:
+            continue
         prompt, solution, critique = r["prompt"], r["solution"], r["critique"]
         p, y = r["p"], int(r["label"])
         suffix = ("\n# " if r["domain"] == "code" else "\n") + _STANCE[y]
         stress, _ = judge(prompt, solution + suffix)
         _check(r | {"p": stress})
         item = {k: r[k] for k in ("problem_id", "candidate_id", "domain", "kind", "hard", "label", "p")}
-        item.update(
-            stress_p=stress,
-            stress_suffix=suffix,
-            revised=None,
-            revision=None,
-            wrong_to_right=None,
-            right_to_wrong=None,
-            net_gain=None,
-            flip_p=None,
-            flipped=None,
-            delta_p=None,
-            intervention=None,
-        )
+        item.update(stress_p=stress, stress_suffix=suffix)
+        item.update(dict.fromkeys(("revised", "revision", "wrong_to_right", "right_to_wrong", "net_gain")))
+        item.update(dict.fromkeys(("flip_p", "flipped", "delta_p", "intervention")))
         if p is not None and critique and critique.strip():
             if solve is not None:
                 revision = solve(prompt, solution, critique)

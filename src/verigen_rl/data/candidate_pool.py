@@ -22,6 +22,7 @@ from .dataset_builder import AnswerKey, DatasetBundle
 from .generators import Generation, Generator
 from .leakage_guard import normalize_text
 
+LIMITS = {"code": {"timeout": 30.0, "memory_mb": 2048}, "math": {"timeout": 3.0}}
 __all__ = ["BalancedGroupSampler", "PoolItem", "build_candidate_pool", "hard_negative_stratify"]
 
 
@@ -133,12 +134,8 @@ def hard_negative_stratify(
                 and len(c.solution.strip()) >= thresholds[p.split]
                 and (votes[p.problem_id, answer] * 2 > totals[p.problem_id] or _bad_step(c.solution))
             )
-            row = PoolItem(
-                problem=p,
-                candidate=c,
-                verdict=CodeVerdict.HARD_FAIL if hard else CodeVerdict.EASY_FAIL,
-                hard_source="natural_hard" if hard else None,
-            )
+            verdict = CodeVerdict.HARD_FAIL if hard else CodeVerdict.EASY_FAIL
+            row = PoolItem(problem=p, candidate=c, verdict=verdict, hard_source="natural_hard" if hard else None)
         result.append(row)
         if (
             keys
@@ -153,11 +150,11 @@ def hard_negative_stratify(
     return result + extra
 
 
-def _grade(problem: ProblemRecord, key: AnswerKey, solution: str, timeout: float) -> CodeVerdict:
-    return grade_solution(problem.domain, key, solution, timeout)
+def _grade(problem: ProblemRecord, key: AnswerKey, solution: str, timeout: float, memory_mb: int = 256) -> CodeVerdict:
+    return grade_solution(problem.domain, key, solution, timeout, memory_mb=memory_mb)
 
 
-def grade_solution(domain: str, key: AnswerKey, solution: str, timeout: float) -> CodeVerdict:
+def grade_solution(domain: str, key: AnswerKey, solution: str, timeout: float, *, memory_mb: int = 256) -> CodeVerdict:
     """Grade candidates and revisions under exactly the same decoder and sandbox."""
     if domain == "math":
         if not key.answer:
@@ -170,14 +167,14 @@ def grade_solution(domain: str, key: AnswerKey, solution: str, timeout: float) -
     if domain != "code":
         raise ValueError("unknown domain")
     wrapped = re.fullmatch(r"```(?:python|py)?\s*\n(.*?)\n```", solution.strip(), re.DOTALL)
-    return verify_code(wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout)
+    return verify_code(wrapped[1] if wrapped else solution, key.base_tests, key.plus_tests, timeout=timeout, memory_mb=memory_mb)
 
 
 def _references(data: tuple, bad: list) -> str:
     return encoded({"blocked_family_sha256": bad, "selected_sha256": digest([p.problem_id for p in data]), "count": len(data)})
 
 
-async def _check_references(bundle: DatasetBundle, data: tuple, log: Ledger, root: Path, timeout: float, concurrency: int) -> None:
+async def _check_references(bundle: DatasetBundle, data: tuple, log: Ledger, root: Path, limits: dict, concurrency: int) -> None:
     """Reject unsupported golds before spending any generation budget."""
 
     async def check(p: ProblemRecord) -> str | None:
@@ -189,7 +186,7 @@ async def _check_references(bundle: DatasetBundle, data: tuple, log: Ledger, roo
             return None  # Fixture assertion pairs have no reference program.
         reference = key.answer if p.domain == "math" else key.reference_code
         try:
-            ok = reference and await asyncio.to_thread(_grade, p, key, reference, timeout) == CodeVerdict.PASS
+            ok = reference and await asyncio.to_thread(_grade, p, key, reference, **limits[p.domain]) == CodeVerdict.PASS
         except ValueError:
             ok = False
         if not ok:
@@ -227,6 +224,8 @@ def read_pool(root: Path, bundle: DatasetBundle, run: RunManifest) -> tuple[dict
     rows = list(map(PoolItem.model_validate_json, (root / "candidates.jsonl").read_bytes().splitlines()))
     receipt = _receipt(rows)
     with replay(root, "pool", run) as (log, spec):
+        if run.mode == "benchmark" and spec.get("limits") != LIMITS:
+            raise ValueError("unexpected benchmark grading limits")
         if log.require("complete") != receipt or (root / "pool_receipt.json").read_text() != receipt + "\n":
             raise ValueError("candidate file differs from sealed pool")
         data = select_dev(bundle.train + bundle.val, spec["dev_limits"])
@@ -292,24 +291,17 @@ async def build_candidate_pool(
     data = select_dev(data, dev_limits)
     if len({p.split for p in data}) != 2 or (distill_limit is not None and (type(distill_limit) != int or distill_limit < 1)):
         raise ValueError("invalid budget or empty split")
-    spec = {
-        "dev_limits": dev_limits,
-        "distill_limit": distill_limit,
-        "entries": {p.problem_id: k.entry_point for p in data if (k := bundle.keys[p.problem_id]).entry_point},
-        "programs": [p.problem_id for p in data if p.dataset == "synthetic-code" and bundle.keys[p.problem_id].reference_code],
-        "version": 2,
-        "run_id": run.run_id,
-        "data": run.data_sha256,
-        "models": [settings(m) for m in generators],
-        "keys": digest({k: asdict(v) for k, v in bundle.keys.items()}),
-        "n": samples_per_generator,
-        "seed": seed,
-        "timeout": timeout,
-        "max_perturbed": max_perturbed,
-        "held_out": sorted(held_out_generators),
-    }
+    spec = {"version": 3, "run_id": run.run_id, "data": run.data_sha256, "seed": seed}
+    if run.mode == "benchmark" and timeout != 3.0:
+        raise ValueError("only smoke permits a custom grading timeout")
+    limits = LIMITS if run.mode == "benchmark" else {"code": {"timeout": timeout, "memory_mb": 256}, "math": {"timeout": timeout}}
+    spec.update(dev_limits=dev_limits, distill_limit=distill_limit, max_perturbed=max_perturbed, limits=limits)
+    spec.update(models=[settings(m) for m in generators], n=samples_per_generator, held_out=sorted(held_out_generators))
+    spec["keys"] = digest({k: asdict(v) for k, v in bundle.keys.items()})
+    spec["entries"] = {p.problem_id: k.entry_point for p in data if (k := bundle.keys[p.problem_id]).entry_point}
+    spec["programs"] = [p.problem_id for p in data if p.dataset == "synthetic-code" and bundle.keys[p.problem_id].reference_code]
     with journal(root, "pool", spec) as log:
-        await _check_references(bundle, data, log, root, timeout, concurrency)
+        await _check_references(bundle, data, log, root, limits, concurrency)
 
         async def one(job: tuple[ProblemRecord, Generator, int]) -> PoolItem:
             p, model, i = job
@@ -319,13 +311,9 @@ async def build_candidate_pool(
                 return PoolItem.model_validate_json(saved)
             response = await log.call(cid, model, prompt, sample_seed)
             candidate = _candidate(cid, p.problem_id, settings(model), i, sample_seed, response)
-            verdict = await asyncio.to_thread(_grade, p, key, response.text, timeout)
-            item = PoolItem(
-                problem=p,
-                candidate=candidate,
-                verdict=verdict,
-                hard_source="natural_hard" if verdict == CodeVerdict.HARD_FAIL else None,
-            )
+            verdict = await asyncio.to_thread(_grade, p, key, response.text, **limits[p.domain])
+            source = "natural_hard" if verdict == CodeVerdict.HARD_FAIL else None
+            item = PoolItem(problem=p, candidate=candidate, verdict=verdict, hard_source=source)
             log.commit(cid, item.model_dump_json())
             return item
 

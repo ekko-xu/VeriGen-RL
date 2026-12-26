@@ -121,18 +121,9 @@ async def distill_sft(
         raise ValueError("only unique sealed training candidates may enter distillation")
     if encoded([dev_limits, distill_limit]) != encoded([pc["dev_limits"], pc["distill_limit"]]):
         raise ValueError("budget config changed; choose a fresh directory")
-    spec = {
-        "dev_limits": dev_limits,
-        "distill_limit": distill_limit,
-        "version": 2,
-        "run_id": run.run_id,
-        "data": run.data_sha256,
-        "teacher": settings(teacher),
-        "attempts": attempts_per_candidate,
-        "seed": seed,
-        "prompt_sha256": digest(_INSTRUCTIONS),
-        "allow_perturbed": allow_perturbed,
-    }
+    spec = {"version": 2, "run_id": run.run_id, "data": run.data_sha256, "seed": seed}
+    spec.update(dev_limits=dev_limits, distill_limit=distill_limit, allow_perturbed=allow_perturbed)
+    spec.update(teacher=settings(teacher), attempts=attempts_per_candidate, prompt_sha256=digest(_INSTRUCTIONS))
     jobs = requests(rows, spec)
     spec["selection"] = digest([j[1] for j in jobs])
     with journal(root, "teacher", spec) as log:
@@ -171,17 +162,9 @@ def distilled(jobs: list, replies: list[Generation], spec: dict, mode: str, tota
                 reason = "extra_attempt"
             elif (p.problem_id, skeleton) in seen:
                 reason = "duplicate_critique"
-        ev = {
-            "trace_id": tid,
-            "candidate_id": c.candidate_id,
-            "seed": request_seed,
-            "teacher": spec["teacher"]["generator_id"],
-            "revision": spec["teacher"]["revision"],
-            "response": asdict(reply),
-            "verdict": row.verdict,
-            "reason": reason,
-            "pool_item_sha256": digest(row.model_dump(mode="json")),
-        }
+        ev = {"trace_id": tid, "candidate_id": c.candidate_id, "seed": request_seed, "response": asdict(reply)}
+        ev.update(teacher=spec["teacher"]["generator_id"], revision=spec["teacher"]["revision"])
+        ev.update(verdict=row.verdict, reason=reason, pool_item_sha256=digest(row.model_dump(mode="json")))
         evidence.append(encoded(ev))
         reasons[reason] += 1
         for group, key in (
@@ -214,19 +197,10 @@ def distilled(jobs: list, replies: list[Generation], spec: dict, mode: str, tota
         )
     n = len(attempts)
     eligible = n // spec["attempts"]
-    report = {
-        "mode": mode,
-        "eligible": eligible,
-        "excluded": total - eligible,
-        "attempts": n,
-        "accepted": len(targets),
-        "rejected": n - len(targets),
-        "rejection_rate": (n - len(targets)) / n if n else None,
-        "reasons": reasons,
-        "buckets": buckets,
-        "prompt_tokens": sum(a[4].prompt_tokens for a in attempts),
-        "completion_tokens": sum(a[4].completion_tokens for a in attempts),
-    }
+    report = {"mode": mode, "eligible": eligible, "excluded": total - eligible, "attempts": n, "accepted": len(targets)}
+    report.update(rejected=n - len(targets), rejection_rate=(n - len(targets)) / n if n else None, reasons=reasons, buckets=buckets)
+    for field in ("prompt_tokens", "completion_tokens"):
+        report[field] = sum(getattr(reply, field) for reply in replies)
     files = {
         "distill_attempts.jsonl": evidence,
         "sft_traces.jsonl": traces,

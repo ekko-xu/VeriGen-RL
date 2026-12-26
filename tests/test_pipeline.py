@@ -85,6 +85,8 @@ def test_complete_smoke_contract(complete):
         ("arm2/manifest.json", "missing"),
         ("eval-all/rlvr_calib/predictions.jsonl", "bytes"),
         ("eval-all/orm/audits.jsonl", "bytes"),
+        ("eval-all/pool_grading.json", "bytes"),
+        ("eval-all/verdicts.jsonl", "bytes"),
         ("arm1/best.safetensors", "bytes"),
         ("data/split_audit.json", "bytes"),
         ("data/candidates.jsonl", "bytes"),
@@ -159,3 +161,27 @@ def test_exports_forbid_unknown_generators_and_credentials(tmp_path, monkeypatch
     (tmp_path / "manifest.json").write_text('{"mode":"synthetic_smoke"}')
     with pytest.raises(ValueError, match="snapshot"):
         read_holdout(tmp_path, [])
+
+
+@pytest.mark.parametrize("stage,parent", [("sample-pool", "prepare-data"), ("distill-sft", "sample-pool")])
+def test_changed_parent_configuration_blocks_before_request(complete, tmp_path, monkeypatch, stage, parent):
+    """Use genuine smoke receipts, preserving all sealed files in the original run."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from run_4090_pipeline import Pipeline, parse
+
+    root = tmp_path / "new"
+    shutil.copytree(complete, root, ignore=shutil.ignore_patterns(stage, ".state", ".progress", "arm*", "eval-all", "build-report"))
+    job = Pipeline(parse(["--run-dir", str(root), "--smoke", stage]))
+    original = job.config
+
+    def changed(name):
+        spec = original(name)
+        if name == parent:
+            spec["providers" if name == "sample-pool" else "sources"] = "changed"
+        return spec
+
+    monkeypatch.setattr(job, "config", changed)
+    monkeypatch.setattr(job, "dispatch", lambda *_: pytest.fail("dispatched with a mismatched parent"))
+    with pytest.raises(ValueError, match="changed configuration"):
+        job.stage(stage)
+    assert not (root / ".state" / f"{stage}.json").exists()

@@ -3,14 +3,15 @@
 import gc
 import json
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 from verigen_rl.data import AnswerKey, PoolItem, hard_negative_stratify
 from verigen_rl.data._ledger import digest, encoded, publish
-from verigen_rl.data.candidate_pool import grade_solution
+from verigen_rl.data.candidate_pool import LIMITS, grade_solution
 from verigen_rl.eval.causal_audits import run_audits
 from verigen_rl.eval.judge import Judge
-from verigen_rl.eval.report_builder import ARMS
+from verigen_rl.eval.report_builder import ARMS, pool_grading
 from verigen_rl.eval.tts_evaluator import tts_evaluate
 from verigen_rl.schemas import CandidateSolution, ProblemRecord
 from verigen_rl.training.codec import TooLong
@@ -68,6 +69,13 @@ def read_holdout(path: Path, test: list) -> tuple:
     expected = {n: checksum(path / n) for n in ("pool.jsonl", "keys.jsonl", "process.jsonl")}
     if info["mode"] != "benchmark" or info["files"] != expected or info["sources"] != {p.dataset: p.revision for p in test}:
         raise ValueError("held-out snapshot mismatch")
+    config = path / "ood_config.json"
+    if config.exists() or "remote_ood" in info or "ood_config_sha256" in info:
+        if not config.is_file() or checksum(config) != info.get("ood_config_sha256"):
+            raise ValueError("unverified OOD configuration")
+        spec = json.loads(config.read_bytes())
+        if any(spec[k] != info[k] for k in ("remote_ood", "endpoint_host")):
+            raise ValueError("inconsistent OOD endpoint provenance")
     keys = {}
     for line in (path / "keys.jsonl").read_bytes().splitlines():
         row = json.loads(line)
@@ -81,7 +89,7 @@ def read_holdout(path: Path, test: list) -> tuple:
 
 
 def grade_pool(root: Path, holdout: Path | None) -> tuple:
-    """Reject overlap, timeouts and missing slots before the first inference call."""
+    """Freeze each outcome once, retaining timed-out slots for all five judges."""
     test = [ProblemRecord.model_validate_json(line) for line in (root / "data/test.jsonl").read_bytes().splitlines()]
     if holdout:
         if json.loads((holdout / "manifest.json").read_bytes()).get("distill_sha256") != checksum(
@@ -100,16 +108,39 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
         raise ValueError("expected 16 OOD slots per problem")
     if {c.generator_id for c in samples} - held or any(c.temperature is None for c in samples):
         raise ValueError("unexpected generator or missing usage")
-    candidates = []
-    for c in sorted(samples, key=lambda x: (x.problem_id, x.sample_index)):
-        p, key = public[c.problem_id], keys[c.problem_id]
+    samples.sort(key=lambda x: (x.problem_id, x.sample_index))
+    key_hashes = {pid: digest(asdict(key)) for pid, key in keys.items()}
+    jobs = [
+        {
+            "candidate": c.model_dump(),
+            "key_sha256": key_hashes[c.problem_id],
+            "domain": public[c.problem_id].domain,
+            "limits": LIMITS,
+        }
+        for c in samples
+    ]
+
+    def grade(job: dict) -> dict:
+        c = job["candidate"]
+        p, key = public[c["problem_id"]], keys[c["problem_id"]]
         if p.domain == "code" and not (key.base_tests and key.plus_tests):
             raise ValueError("both code tiers required")
-        verdict = grade_solution(p.domain, key, c.solution, 3)
-        if verdict == CodeVerdict.TIMEOUT:
-            raise TimeoutError(c.candidate_id)
+        verdict = grade_solution(p.domain, key, c["solution"], **LIMITS[p.domain])
+        return {"candidate_id": c["candidate_id"], "verdict": verdict}
+
+    out = root / "eval-all"
+    candidates = []
+    for c, raw in zip(samples, stream(out, "verdicts", jobs, grade, {}), strict=True):
+        if raw["candidate_id"] != c.candidate_id:
+            raise ValueError("misaligned grading result")
+        verdict = CodeVerdict(raw["verdict"])
         candidates.append(
-            PoolItem(problem=p, candidate=c, verdict=verdict, hard_source="natural_hard" if verdict == "HARD_FAIL" else None)
+            PoolItem(
+                problem=public[c.problem_id],
+                candidate=c,
+                verdict=verdict,
+                hard_source="natural_hard" if verdict == "HARD_FAIL" else None,
+            )
         )
     rows = []
     for item in hard_negative_stratify(candidates, held_out=True):
@@ -122,7 +153,8 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
                 "solution": c.solution,
                 "domain": p.domain,
                 "kind": p.dataset,
-                "label": int(item.verdict == "PASS"),
+                "verdict": item.verdict,
+                "label": None if item.verdict == CodeVerdict.TIMEOUT else int(item.verdict == "PASS"),
                 "hard": item.verdict == "HARD_FAIL",
                 "generator_id": c.generator_id,
                 "slot": c.sample_index,
@@ -145,6 +177,7 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
                 "kind": p.dataset,
             }
         )
+    publish(out / "pool_grading.json", [encoded(pool_grading(rows))])
     return rows, keys, pb
 
 
@@ -212,7 +245,7 @@ def evaluate(root: Path, holdout: Path | None, model_path: Path | None) -> None:
             solver = None if scalar else checked(j.solve, None)
             return run_audits([row], checked(j, (None, None)), solver, keys)[0] | {"errors": errors}
 
-        stream(out, "audits", pred[::16], audit, judge.tokens)
+        stream(out, "audits", [r for r in pred[::16] if r["label"] is not None], audit, judge.tokens)
         publish(out / "curves.jsonl", map(encoded, tts_evaluate(pred)))
         publish(out / "dynamics.jsonl", (train / "train.jsonl").read_text().splitlines() if i >= 3 else [])
         publish(out / "usage.json", [encoded(judge.tokens)])

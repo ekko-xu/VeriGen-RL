@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from verigen_rl.data._ledger import encoded, publish
+from verigen_rl.data.candidate_pool import LIMITS
 from verigen_rl.schemas.records import read_manifest
 from verigen_rl.stats.bootstrap import mcnemar_exact, paired_means, paired_metrics
 from verigen_rl.stats.metrics import metrics
@@ -13,6 +14,19 @@ from .tts_evaluator import KS, tts_evaluate
 
 ARMS = ("base", "orm", "sft", "rlvr_bin", "rlvr_calib")
 SMOKE = "[SMOKE ONLY - NOT REAL BENCHMARK]"
+
+
+def pool_grading(rows: list[dict]) -> dict:
+    """Count each frozen slot once, before any arm-specific filtering."""
+
+    def counts(group: list) -> dict:
+        n = sum(r["verdict"] == "TIMEOUT" for r in group)
+        return {"total_count": len(group), "timeout_count": n, "graded_count": len(group) - n}
+
+    report = counts(rows) | {"limits": LIMITS}
+    for key, field in (("by_domain", "domain"), ("by_dataset", "kind")):
+        report[key] = {v: counts([r for r in rows if r[field] == v]) for v in sorted({r[field] for r in rows})}
+    return report
 
 
 def _cols(rows: list, *keys: str) -> list:
@@ -25,7 +39,7 @@ def _clusters(rows: list) -> tuple:
 
 def _exact(a: list, b: list) -> dict:
     gains, losses = (sum(x - y == d for x, y in zip(b, a, strict=True)) for d in (1, -1))
-    return {"gains": gains, "losses": losses, "p": mcnemar_exact(gains, losses)}
+    return {"n": len(a), "gains": gains, "losses": losses, "p": mcnemar_exact(gains, losses) if a else None}
 
 
 def _outcomes(rows: list, key: str = "p") -> list:
@@ -45,6 +59,7 @@ def _curve(rows: list, orm: list) -> dict:
                 expected, first, selected = _cols(sub, "pass1", "first", key)
                 other = [ref[r["problem_id"]] for r in sub]
                 cell[key] = paired_means(*_clusters(sub), expected, selected) | {
+                    "timeout_selections": sum(r["timeout_selections"][key] for r in sub),
                     "vs_first": _exact(first, selected),
                     "vs_orm": paired_means(*_clusters(sub), other, selected),
                     "exact_orm": _exact(other, selected),
@@ -53,7 +68,7 @@ def _curve(rows: list, orm: list) -> dict:
 
 
 def _audits(rows: list) -> dict:
-    stress = paired_metrics(*_clusters(rows), *_cols(rows, "label", "hard", "p", "stress_p"))
+    stress = paired_metrics(*_clusters(rows), *_cols(rows, "label", "hard", "p", "stress_p")) if rows else {}
     result = {"n": len(rows), "stress": stress, "exact": _exact(_outcomes(rows), _outcomes(rows, "stress_p"))}
     for k in ("revised", "flipped"):
         group = [r for r in rows if r[k] is not None]
@@ -94,13 +109,16 @@ def _load(root: Path, mode: str) -> dict:
                 raise ValueError("unsealed predictions")
             arm[key] = [json.loads(line) for line in (root / file).read_bytes().splitlines()]
         pred = arm["predictions"]
-        signature = _cols(pred, "problem_id", "candidate_id", "label", "hard", "prompt", "solution", "domain", "kind")
+        signature = _cols(pred, "problem_id", "candidate_id", "verdict", "label", "hard", "prompt", "solution", "domain", "kind")
         if (ids is not None and signature != ids) or arm["curves"] != tts_evaluate(pred):
             raise ValueError("mismatched pools or TTS")
         ids = signature
         fields = ("problem_id", "candidate_id", "label", "p", "hard", "domain", "kind")
-        if _cols(pred[::16], *fields) != _cols(arm["audits"], *fields):
+        if _cols([r for r in pred[::16] if r["label"] is not None], *fields) != _cols(arm["audits"], *fields):
             raise ValueError("unpaired interventions")
+    file = "eval-all/pool_grading.json"
+    if file not in receipt["files"] or json.loads((root / file).read_bytes()) != pool_grading(pred):
+        raise ValueError("missing or inconsistent grading coverage")
     return arms
 
 
@@ -131,76 +149,62 @@ def build_report(root: Path, out: Path) -> dict:
     def table(title: str, header: str) -> None:
         lines.extend([f"\n## {mark} {title}\n", header, "|".join(["---"] * (header.count("|") + 1))])
 
-    target = arms["rlvr_calib"]["predictions"]
+    grading = stats["pool_grading"] = pool_grading(arms["base"]["predictions"])
+    table("判题覆盖 · 超时不参与判别或校准，选中超时的解题得分为 0", "范围 | 已判定 / 全部 | 超时 timeouts | 覆盖率")
+    for groups in ({"合计": grading}, grading["by_domain"], grading["by_dataset"]):
+        for group, c in groups.items():
+            n, total = c["graded_count"], c["total_count"]
+            lines.append(f"{group} | {n}/{total} | {c['timeout_count']} | {n / total:.2%}")
+    for arm in arms.values():
+        arm["predictions"] = [r for r in arm["predictions"] if r["label"] is not None]
+    target = arms["rlvr_calib"]
     for name, a in arms.items():
         pred, process = a["predictions"], a["process"]
-        values = metrics(*_cols(pred, "label", "p", "hard"))
-        result = stats["arms"][name] = {
-            "metrics": values,
-            "n": len(pred),
-            "audit": _audits(a["audits"]),
-            "tts": _curve(a["curves"], arms["orm"]["curves"]),
-        }
+        values = metrics(*_cols(pred, "label", "p", "hard")) if pred else {}
+        result = stats["arms"][name] = {"metrics": values, "n": len(pred), "audit": _audits(a["audits"])}
+        result["tts"] = _curve(a["curves"], arms["orm"]["curves"])
         if process:
             result["process"] = metrics(*_cols(process, "label", "p", "hard"))
-        if name != "rlvr_calib":
-            stats["paired"][name] = paired_metrics(*_clusters(pred), *_cols(pred, "label", "hard", "p"), *_cols(target, "p")) | {
-                "slot0": _exact(_outcomes(pred[::16]), _outcomes(target[::16]))
-            }
-    table("候选判别 · 非法输出计错，概率指标按合法样本计算", "臂 | N | " + " | ".join(values))
+        if name != "rlvr_calib" and pred:
+            cols = _cols(pred, "label", "hard", "p") + _cols(target["predictions"], "p")
+            pair = stats["paired"][name] = paired_metrics(*_clusters(pred), *cols)
+            pair["slot0"] = _exact(_outcomes(a["audits"]), _outcomes(target["audits"]))
+    table("候选判别 · 非法输出计错，概率指标按合法样本计算", "臂 | N | " + (" | ".join(values) or "无可判定候选"))
     for name, v in stats["arms"].items():
-        lines.append(f"{name} | {v['n']} | " + " | ".join(map(_fmt, v["metrics"].values())))
+        lines.append(f"{name} | {v['n']} | " + (" | ".join(map(_fmt, v["metrics"].values())) or "N/A"))
     for name, pair in stats["paired"].items():
         x = pair["slot0"]
         table(
-            f"{name} → rlvr_calib · 概率指标取共同合法样本，首条判别救回 {x['gains']}，改坏 {x['losses']}，McNemar p={_fmt(x['p'])}",
+            f"{name} → rlvr_calib · 概率指标取共同合法样本，首条 n={x['n']}，救回 {x['gains']}，改坏 {x['losses']}，McNemar p={_fmt(x['p'])}",
             "指标 | 对照 | 校准臂 [CI] | Δ [CI]",
         )
         lines.extend(
             f"{k} | {_fmt(d['base'])} | {_interval(d, 'estimate')} | {_interval(d)}" for k, d in pair.items() if k != "slot0"
         )
     table(
-        "候选选解 · 投票限数学，Top2 限代码，完整区间与精确检验见 statistics.json",
-        "臂 | K | Pass@1 | Maj | BoN [CI] | Weighted [CI] | Top2 | Weighted − ORM BoN [CI] | 回退题数",
+        "候选选解 · 投票限数学，Top2 限代码，详见 statistics.json",
+        "臂 | K | Pass@1 | Maj | BoN [CI] | Weighted [CI] | Top2 | Weighted − ORM BoN [CI] | 回退题数 | BoN 选中超时",
     )
     for name, v in stats["arms"].items():
         for k, d in v["tts"].items():
+            maj, top = (_fmt(d.get(key, {}).get("estimate")) for key in ("majority", "top2"))
+            bon, weighted = d["bon"], d["weighted"]
             lines.append(
-                " | ".join(
-                    [
-                        name,
-                        str(k),
-                        _fmt(d["bon"]["base"]),
-                        _fmt(d.get("majority", {}).get("estimate")),
-                        _interval(d["bon"], "estimate"),
-                        _interval(d["weighted"], "estimate"),
-                        _fmt(d.get("top2", {}).get("estimate")),
-                        _interval(d["weighted"]["vs_orm"]),
-                        str(d["fallback"]),
-                    ]
-                )
+                f"{name} | {k} | {_fmt(bon['base'])} | {maj} | {_interval(bon, 'estimate')} | {_interval(weighted, 'estimate')} | "
+                f"{top} | {_interval(weighted['vs_orm'])} | {d['fallback']} | {bon['timeout_selections']}"
             )
     table(
         "首条候选单轮审计 · 仅统计可判定修订与有效续写",
-        "臂 | 修订 n/N | 救回 | 改坏 | 净收益 [CI] | ΔAcc | ΔECE | ΔHard FPR | 干预 n | Flip | Δp",
+        "臂 | 首条可判定 / 全部 | 修订 n/N | 救回 | 改坏 | 净收益 [CI] | ΔAcc | ΔECE | ΔHard FPR | 干预 n | Flip | Δp",
     )
     for name, v in stats["arms"].items():
         a = v["audit"]
         r, f = a["revised"], a["flipped"]
+        shifts = " | ".join(_fmt(a["stress"].get(s, {}).get("delta")) for s in ("accuracy", "ece", "hard_fpr"))
         lines.append(
-            " | ".join(
-                [
-                    name,
-                    f"{r['n']}/{a['n']}",
-                    str(r.get("gains", "N/A")),
-                    str(r.get("losses", "N/A")),
-                    _interval(r.get("gain", {})),
-                    *[_fmt(a["stress"][s]["delta"]) for s in ("accuracy", "ece", "hard_fpr")],
-                    str(f["n"]),
-                    _fmt(f.get("rate", {}).get("estimate")),
-                    _fmt(f.get("shift", {}).get("delta")),
-                ]
-            )
+            f"{name} | {a['n']}/{grading['total_count'] // 16} | "
+            f"{r['n']}/{a['n']} | {r.get('gains', 'N/A')} | {r.get('losses', 'N/A')} | {_interval(r.get('gain', {}))} | "
+            f"{shifts} | {f['n']} | {_fmt(f.get('rate', {}).get('estimate'))} | {_fmt(f.get('shift', {}).get('delta'))}"
         )
     out.mkdir(exist_ok=True, parents=True)
     draw_figures(out, arms, mark)

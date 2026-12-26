@@ -2,7 +2,11 @@
 
 import asyncio
 import math
+import random
+import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from threading import Lock
 from typing import Any, Literal, Protocol
 
@@ -59,13 +63,29 @@ def _messages(prompt: str, seed: int) -> list[dict[str, str]]:
     return [{"role": "user", "content": prompt}]
 
 
+def check_training_host(host: str) -> None:
+    """Apply the non-distillation policy to the apex and all subdomains."""
+    if ("." + host.casefold().rstrip(".")).endswith(".openai.com"):
+        raise ValueError("OpenAI non-distillation policy: only isolated evaluation OOD sampling is allowed")
+
+
+def _delay(attempt: int, hint: str) -> float:
+    """Honor Retry-After seconds or HTTP dates. Never retry early on a long hold."""
+    try:
+        wait = float(hint)
+    except ValueError:
+        try:
+            wait = parsedate_to_datetime(hint).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            wait = 0
+    if wait > 120:
+        raise RuntimeError("Retry-After exceeds 120s; resume later")
+    return max(random.uniform(0.25, 0.5) * 2**attempt, wait)
+
+
 @dataclass(kw_only=True)
 class OpenAICompatibleGenerator(_Settings):
-    """Chat Completions for OpenAI, DeepSeek and local vLLM.
-
-    Pass an externally managed AsyncClient for connection pooling. The base URL
-    includes any API version prefix. Remote seed support is provider-dependent.
-    """
+    """Chat Completions with bounded retries. The caller owns any injected pool."""
 
     base_url: str
     model: str | None = None
@@ -73,7 +93,12 @@ class OpenAICompatibleGenerator(_Settings):
     client: httpx.AsyncClient | None = field(default=None, repr=False)
     timeout: float = 90.0
     send_seed: bool | None = None
+    send_temperature: bool | None = None
     token_field: Literal["max_tokens", "max_completion_tokens"] | None = None
+
+    @property
+    def host(self) -> str:
+        return httpx.URL(self.base_url).host.rstrip(".")
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -83,47 +108,58 @@ class OpenAICompatibleGenerator(_Settings):
             raise ValueError("use an HTTPS endpoint or a loopback HTTP server")
         if url.userinfo or url.query or url.fragment:
             raise ValueError("pass credentials separately from the endpoint")
-        if not math.isfinite(self.timeout) or self.timeout <= 0:
+        if any(v is not None and type(v) is not bool for v in (self.send_seed, self.send_temperature)):
+            raise ValueError("expected boolean sampling flags")
+        if self.send_temperature is None:
+            self.send_temperature = True
+        if type(self.timeout) not in (int, float) or not math.isfinite(self.timeout) or self.timeout <= 0:
             raise ValueError("invalid HTTP timeout")
         if self.token_field is None:
-            self.token_field = "max_completion_tokens" if url.host == "api.openai.com" else "max_tokens"
+            self.token_field = "max_completion_tokens" if url.host.rstrip(".") == "api.openai.com" else "max_tokens"
         if self.token_field not in {"max_tokens", "max_completion_tokens"}:
             raise ValueError("unsupported token budget field")
         if self.send_seed is None:
-            self.send_seed = url.host != "api.deepseek.com"
+            self.send_seed = url.host.rstrip(".") != "api.deepseek.com"
 
     async def generate(self, prompt: str, *, seed: int) -> Generation:
         """Fail on transport or accounting errors instead of manufacturing a label."""
         payload = {
             "model": self.model or self.generator_id,
             "messages": _messages(prompt, seed),
-            "temperature": self.temperature,
             self.token_field: self.max_new_tokens,
         }
+        if self.send_temperature:
+            payload["temperature"] = self.temperature
         if self.send_seed:
             payload["seed"] = seed
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
-        client = self.client or httpx.AsyncClient(trust_env=False)
-        try:
-            response = await client.post(
-                self.base_url.rstrip("/") + "/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=self.timeout,
-                follow_redirects=False,
-            )
-        finally:
-            if self.client is None:
-                await client.aclose()
-        if not response.is_success:
-            raise RuntimeError(f"chat endpoint returned HTTP {response.status_code}")
+        url = self.base_url.rstrip("/") + "/chat/completions"
+        pool = nullcontext(self.client) if self.client else httpx.AsyncClient(trust_env=False)
+        async with pool as client:
+            for attempt in range(6):
+                try:
+                    response = await client.post(url, headers=headers, json=payload, timeout=self.timeout, follow_redirects=False)
+                except httpx.TransportError:
+                    if attempt == 5:
+                        raise RuntimeError("chat transport failed after six attempts") from None
+                    hint = ""
+                else:
+                    if response.is_success:
+                        break
+                    if attempt == 5 or response.status_code not in {429, 500, 502, 503, 504}:
+                        raise RuntimeError(f"chat endpoint returned HTTP {response.status_code}")
+                    hint = response.headers.get("Retry-After", "")
+                await asyncio.sleep(_delay(attempt, hint))
         try:
             data = response.json()
             (choice,) = data["choices"]
             usage = data["usage"]
-            return Generation(choice["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"])
+            content = choice["message"]["content"]
+            if isinstance(content, str) and content.strip():
+                return Generation(content, usage["prompt_tokens"], usage["completion_tokens"])
         except (ValueError, KeyError, TypeError):
             raise ValueError("invalid chat response or missing token usage") from None
+        raise ValueError("invalid chat response: empty final content; check truncation and max_new_tokens")
 
 
 # Torch's sampling RNG is process-wide. Serialize local calls across instances,
