@@ -66,6 +66,21 @@ def test_bad_format_or_undefined_answer_blocks_even_an_obvious_step_error(answer
     assert hard_negative_stratify([row])[0].verdict == EASY
 
 
+@pytest.mark.parametrize("wrapped", [r"\(\boxed{5}\).", "\\[\n\\boxed{5}\n\\]", r"$$\boxed{5}$$", r"\boxed{\frac{1}{2}}."])
+def test_latex_closing_wrappers_after_boxed_are_accepted(wrapped: str) -> None:
+    rows = [item(0, "Step 1: 2 + 2 = 5\n" + wrapped), item(1, RIGHT, PASS)]
+    mined = hard_negative_stratify(rows)
+    assert mined[0].verdict == HARD and mined[0].hard_source == "natural_hard"
+    assert hard_negative_stratify([item(0, "2 + 2 = 5\n" + WRONG + " extra")])[0].verdict == EASY
+
+
+def test_perturb_preserves_latex_closing_wrapper() -> None:
+    row = item(0, "Step 1: 2 + 2 = 4\n\\(\\boxed{4}\\).", PASS)
+    result = hard_negative_stratify([row], keys={"p": AnswerKey(answer="4")}, max_perturbed=1)
+    assert result[-1].verdict == HARD and result[-1].hard_source == "perturbed_hard"
+    assert result[-1].candidate.solution == "Step 1: 2 + 2 = 5\n\\(\\boxed{5}\\)."
+
+
 def test_long_code_validation_and_timeouts_cannot_shift_train_math_statistics() -> None:
     train = [item(0, WRONG), item(1, WRONG), item(2, RIGHT, PASS)]
     long = "long derivation " * 20 + RIGHT

@@ -58,7 +58,7 @@ _STEP = re.compile(
     r"(?m)^(?:Step \d+:[ \t]*)?(-?\d{1,12})[ \t]*([+*\-])[ \t]*"
     r"(-?\d{1,12})[ \t]*=[ \t]*(-?\d{1,24})[. \t]*$"
 )
-_BOX = re.compile(r"\\boxed\{(.+)\}\s*$")
+_BOX = re.compile(r"\\boxed\{(.+)\}(?:\s*(?:\\[\]\)]|\$\$?|\*\*|\.|!))*\s*$")
 
 
 def _bad_step(text: str) -> bool:
@@ -88,7 +88,7 @@ def _perturb(row: PoolItem, reference: str) -> PoolItem | None:
     if not step or not box or step[4] != box[1] or c.solution.count(r"\boxed") != 1 or _bad_step(c.solution):
         return None
     value = str(int(step[4]) + 1)
-    text = c.solution[: step.start(4)] + value + c.solution[step.end(4) : box.start(1)] + value + "}"
+    text = c.solution[: step.start(4)] + value + c.solution[step.end(4) : box.start(1)] + value + c.solution[box.end(1) :]
     if verify_math(text, reference) or not _bad_step(text):
         return None
     # Usage belongs to the original call. No additional model tokens were consumed.
