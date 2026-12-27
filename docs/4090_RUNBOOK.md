@@ -1,6 +1,6 @@
 # 4090 实跑操作手册
 
-适用范围是单张 24 GB RTX 4090。先把输入、沙箱、模型和预算准备好，再做一次真实显存探测。**真实 4B 训练、目标卡显存和耗时尚未验证。** 下列脚本不会申请 Colab。
+适用范围是单张 24 GB RTX 4090。先把输入、沙箱、模型和预算准备好，再做一次真实显存探测。v3 已有单卡 4B 训练与预检回执。新批量评测的峰值和吞吐待实测。 下列脚本不会申请 Colab。
 
 ## 1. 私有目录与离线检查
 
@@ -124,7 +124,7 @@ umask 077
 
 | 文件 | 格式与数量 |
 | --- | --- |
-| `$H/keys.jsonl` | 每题一行，共 1,042 行。MATH-500 提供 `problem_id,answer`。HumanEval+、MBPP+ 提供 `problem_id,base_tests,plus_tests`，两层都是可独立运行的 Python 断言字符串列表。按需给 `entry_point`。须在可信参考解上复核兼容性。 |
+| `$H/keys.jsonl` | 每题一行，共 1,042 行。MATH-500 提供 `problem_id,answer`。HumanEval+、MBPP+ 提供 `problem_id,base_tests,plus_tests`，两层都是可独立运行的 Python 断言字符串列表。MBPP+ 必须给 `entry_point`。须在可信参考解上复核兼容性。 |
 | `$H/pool.jsonl` | 每题 16 条，共 16,672 行。遵循 [CandidateSolution](../src/verigen_rl/schemas/records.py)，slot 即 `sample_index` 从 0 到 15，ID 唯一，带真实版本、正的 token 用量与温度。禁止提供预判标签。 |
 | `$H/process.jsonl` | 每个 ProcessBench 记录一条，共 3,400 行。仅 `problem_id,solution,first_error_step`。无错为 −1，有错给从 0 开始的首错位置。只做整链是否有错的零样本判断。 |
 
@@ -136,7 +136,45 @@ umask 077
 
 ## 4. 选择启动方式
 
-### SHARED 共享机
+### 已有完整 v3 权重时只做评测
+
+这条路径不执行训练，也不调用优化器探测。它先核实 v3 当时通过的一步探测、数据来源、底座指纹和五份导出。上卡时另查实时空闲状态、物理 UUID、BF16 和运行库版本。训练入口仍然要求当天有效的完整预检。
+
+1. 从已经封存的 v3 OOD 目录重建 MBPP+。下例中 `OLD` 和 `NEW` 必须是互不包含的私有目录，`R` 指向原训练数据和上游回执，`P` 指向同一套 OOD 配置。第一条命令只做校验和复制。已获授权且凭据已通过进程环境提供时，才运行第二条。
+
+```bash
+umask 077
+args=(--run-dir "$R" --source "$OLD" --target "$NEW" --providers "$P")
+uv run python scripts/repair_mbpp.py "${args[@]}"
+uv run python scripts/repair_mbpp.py "${args[@]}" --allow-remote-ood
+```
+
+原账本和成功清单不改动。新提示只附加 MBPP+ 要求的函数名，评测与单轮修订使用同一份公开题面。新目录逐位置核对 378 × 16 个新请求及其他 10,624 个原响应。日志中断后已落盘的响应直接复用。没有收到响应的请求仍可能在提供方产生计费。语法错误、错函数名、超时都保留，禁止手动修改或按结果补采。
+
+2. 在服务器建立独立目录 `D`。把原 `run` 下的 `data`、`run_manifest.json`、`prepare-data`、`sample-pool`、`distill-sft` 和完整 `arm0` 至 `arm4` 复制到 `$D/run`，把原 GPU 探测目录复制为 `$D/training-probe`。保留原有状态与部分预测在旧目录。将新候选包的 `keys.jsonl`、`process.jsonl`、`pool.jsonl`、`ledger.sqlite`、`ood_config.json`、`manifest.json` 和 `repair.json` 传入 `$D/holdout` 并比对文件摘要。源码必须有独立的 Git HEAD。只使用已经装好的 CPU 与 GPU 环境。
+
+3. 先在隔离 CPU 环境里执行以下命令。将 `OLD_GRADES` 绑定为只读的旧 `eval-all/.progress/verdicts`，将 `$D/run/eval-all` 绑定为可写，其他输入均可只读挂载。若无可复用的判题，去掉 `--reuse-verdicts` 参数。旧 MBPP+ 判定永不复用。
+
+```bash
+CUDA_VISIBLE_DEVICES='' PYTHONPATH="$PWD/src" "$CPU_PY" scripts/eval_frozen.py \
+  --run-dir "$D/run" --model-path "$M" --holdout "$D/holdout" \
+  --prepare-only --workers 4 --reuse-verdicts "$OLD_GRADES"
+```
+
+4. 确认 `run/eval-all/frozen.json` 已生成。从服务器端新 Git 工作树提交一次性队列。变量 `DAY` 是获准使用的上海日期，格式为 YYYY-MM-DD，`GPU_PY` 是虚拟环境中的 Python 绝对路径。提前等待只用标准库，不申请显卡。队列和下方完整训练控制器互斥，只用一种。
+
+```bash
+umask 077
+log=$(mktemp "$D/queue-$DAY.XXXXXX")
+nohup "$GPU_PY" -ISBu scripts/queue_night.py --date "$DAY" -- \
+  --eval-only --python "$GPU_PY" --run-dir "$D/run" --model-path "$M" \
+  --holdout "$D/holdout" --batch-size 32 </dev/null >"$log" 2>&1 &
+echo $! >"$log.pid"
+```
+
+只在指定日 00:00 当分钟查卡。没有空卡、时间错过、指纹不符或磁盘不足均停止。按长度分组，每批上限 32 条和约 28,000 个含生成预算的 token，显存不足自动缩批，单条仍失败时中止。分配器限额为 18.9 GB，保留 20 GB 峰值门槛。每条结果保存原位置、输入摘要、输出及用量，最终恢复原序。查看 `artifacts/shared-night/$DAY/eval-only.log` 中的实际批次进度。五臂合计 100,360 条主判别，另算干预。评测封存后释放 CUDA 上下文，再由 CPU 生成报告。若达到截止时间，仅保留可验证的部分进度，后续重启需另获授权。
+
+### SHARED 共享机完整训练
 
 只允许上海时间 **00:00 当分钟** 启动以下控制器。先确认 `$W` 是仓库父目录，均为本人私有 0700，运行目录、模型、测试包均已就绪。取上述 CPU 准备阶段的同一份代码。将命令里的 uv 换成授权用户可执行文件的绝对路径。不要在白天额外同步 GPU 环境或占卡预检。
 
@@ -147,7 +185,7 @@ python3.12 scripts/shared_night.py --uv "$(command -v uv)" \
 
 - 只看物理 2、3，顺序选第一张空闲 4090。要求利用率为 0、已用显存小于 256 MiB、无计算 PID。取不到状态就不启动。没有空卡则当晚结束。安装后每个用卡进程还要重新核实空闲状态和物理 UUID，期间卡被占用就停止。
 - 使用本人文件锁及真实进程名。空闲检测无法替代集群调度器的独占分配。工作盘与缓存盘各保留至少 40 GiB，数据盘最少 20 GiB。只清理能证明属于本项目的可再建缓存，保留权重、日志、账本及原始证据。
-- 日志写在 `artifacts/shared-night/YYYY-MM-DD/`。05:53:30 开始给本次子进程组发送 TERM，15 秒后必要时强制终止。GPU 进程另有 05:55 截止保护。次日午夜重新检查空卡，用最近完整 checkpoint 恢复。避免手动启动重复工作。
+- 日志写在 `artifacts/shared-night/YYYY-MM-DD/`。05:53:30 开始给本次子进程组发送 TERM，15 秒后必要时强制终止。GPU 进程另有 05:55 截止保护。如获得下一晚授权，再检查空卡并从最近完整 checkpoint 恢复。避免手动启动重复工作。
 
 ### 其他已获授权的独占 Linux 4090
 

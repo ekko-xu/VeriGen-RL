@@ -1,6 +1,7 @@
-"""One Shanghai-midnight launch. This entrypoint must work before uv creates the GPU venv."""
+"""Midnight admission for one GPU. Frozen evaluation uses the existing environment and exports."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ from typing import TextIO
 if __package__:
     from . import shared_window as window
 else:
+    if sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     import shared_window as window
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,10 +49,41 @@ def _required(path: Path) -> Path:
     return path
 
 
+def _frozen_arms(root: Path) -> None:
+    """Cheap admission check only. The evaluator rehashes the full lineage before loading weights."""
+    model = None
+    for arm in range(5):
+        name = f"arm{arm}"
+        folder = root / name
+        receipt = json.loads(_required(folder / "manifest.json").read_bytes())
+        if (receipt["mode"], receipt["stage"], receipt["exit_status"]) != ("benchmark", name, 0):
+            raise ValueError(f"unfinished frozen arm: {name}")
+        if arm == 0:
+            model = receipt["model_sha256"]
+        if not isinstance(model, str) or len(model) != 64 or receipt["model_sha256"] != model:
+            raise ValueError("frozen arms use different model snapshots")
+        required = ["config.json", "run_manifest.json", "summary.json"]
+        if arm:
+            required.append("best.safetensors")
+        for file in required:
+            _required(folder / file)
+            if f"{name}/{file}" not in receipt["files"]:
+                raise ValueError(f"unsealed frozen export: {name}/{file}")
+
+
+def _holdout_receipt(folder: Path) -> dict:
+    receipt = json.loads(_required(folder / "manifest.json").read_bytes())
+    if receipt.get("mode") != "benchmark" or set(receipt["files"]) != {"keys.jsonl", "pool.jsonl", "process.jsonl"}:
+        raise ValueError("holdout benchmark manifest required")
+    return receipt
+
+
 def _validate(args: argparse.Namespace) -> None:
-    """Cheap checks only. The probe hashes the model and the pipeline revalidates all data."""
-    if not args.uv.is_absolute() or not os.access(_required(args.uv), os.X_OK):
-        raise ValueError("provide an absolute path to an executable uv")
+    """Do not spend the one-minute admission window hashing model shards or large JSONL files."""
+    frozen = getattr(args, "eval_only", False)
+    executable = args.python if frozen else args.uv
+    if not executable or not executable.is_absolute() or not os.access(_required(executable), os.X_OK):
+        raise ValueError("provide an absolute path to an executable interpreter or uv")
     if args.min_disk_gib < 20:
         raise ValueError("at least 20 GiB required after environment setup")
     for path in (ROOT.parent, ROOT, args.run_dir, args.holdout):
@@ -57,22 +91,20 @@ def _validate(args: argparse.Namespace) -> None:
     for path, minimum in ((ROOT.parent, args.min_disk_gib), (ROOT, args.min_disk_gib), (args.run_dir, 20)):
         if shutil.disk_usage(path).free < minimum * GIB:
             raise RuntimeError(f"need at least {minimum} GiB free on {path}")
-    for path in (ROOT / ".venv", ROOT.parent / ".cache", ROOT / "artifacts"):
+    for path in (ROOT / ".venv", ROOT.parent / ".cache", ROOT / "artifacts", ROOT / "artifacts/shared-night"):
         if path.is_symlink():
             raise ValueError(f"refuse redirected project path {path}")
-    for name in ("uv.lock", "pyproject.toml", "scripts/preflight_4090.py", "scripts/run_4090_pipeline.py"):
+    scripts = ("scripts/eval_frozen.py",) if frozen else ("scripts/preflight_4090.py", "scripts/run_4090_pipeline.py")
+    for name in ("uv.lock", "pyproject.toml", *scripts):
         _required(ROOT / name)
     for name in ("distill-sft/manifest.json", "data/run_manifest.json"):
         m = json.loads(_required(args.run_dir / name).read_bytes())
         if m.get("mode") != "benchmark":
             raise ValueError(f"expected benchmark provenance: {name}")
-    files = {}
-    for name in ("keys.jsonl", "pool.jsonl", "process.jsonl"):
-        with _required(args.holdout / name).open("rb") as f:
-            files[name] = hashlib.file_digest(f, "sha256").hexdigest()
-    holdout = json.loads(_required(args.holdout / "manifest.json").read_bytes())
-    if holdout.get("mode") != "benchmark" or holdout.get("files") != files:
-        raise ValueError("holdout benchmark manifest required")
+    if frozen:
+        _frozen_arms(args.run_dir)
+    for name in _holdout_receipt(args.holdout)["files"]:
+        _required(args.holdout / name)
     model = args.model_path
     if json.loads(_required(model / "config.json").read_bytes()).get("model_type") != "qwen3":
         raise ValueError("need Qwen3 snapshot")
@@ -86,6 +118,18 @@ def _validate(args: argparse.Namespace) -> None:
         _required(model / name)
 
 
+def _verify_holdout(args: argparse.Namespace) -> None:
+    """Rehash after admission; a stale or mismatched export never reaches a CUDA process."""
+    receipt = _holdout_receipt(args.holdout)
+    for path, expected in (
+        (args.run_dir / "distill-sft/manifest.json", receipt["distill_sha256"]),
+        *((args.holdout / name, sha) for name, sha in receipt["files"].items()),
+    ):
+        with _required(path).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError(f"holdout snapshot mismatch: {path.name}")
+
+
 def _select() -> tuple[str, str]:
     for index in ("2", "3"):
         try:
@@ -96,6 +140,22 @@ def _select() -> tuple[str, str]:
 
 
 def _plan(args: argparse.Namespace, night: Path) -> list[tuple[str, list[str]]]:
+    if getattr(args, "eval_only", False):
+        # Closed list, no fallback to training, environment sync or an optimizer probe.
+        command = [
+            str(args.python),
+            "scripts/eval_frozen.py",
+            "--run-dir",
+            str(args.run_dir),
+            "--holdout",
+            str(args.holdout),
+            "--model-path",
+            str(args.model_path),
+            "--batch-size",
+            str(args.batch_size),
+            "--shared",
+        ]
+        return [("eval-only", command)]
     py = str(ROOT / ".venv/bin/python")
     model = ["--model-path", str(args.model_path)]
     probe = str(night / "preflight")
@@ -147,23 +207,11 @@ def _child(cmd: list[str], env: dict[str, str], log: TextIO, budget: float) -> N
         raise subprocess.CalledProcessError(code, cmd)
 
 
-def _environment(gpu: str, uuid: str) -> dict[str, str]:
+def _environment(gpu: str, uuid: str, *, frozen: bool = False) -> dict[str, str]:
     """A private home and explicit interpreter, with no inherited model-provider credentials."""
-    keep = {
-        "PATH",
-        "USER",
-        "LOGNAME",
-        "LANG",
-        "LC_ALL",
-        "LD_LIBRARY_PATH",
-        "CUDA_HOME",
-        "CUDA_PATH",
-        "SSL_CERT_FILE",
-        "UV_DEFAULT_INDEX",
-        "UV_INDEX_URL",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-    }
+    keep = {"PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "CUDA_HOME", "CUDA_PATH"}
+    if not frozen:
+        keep.update(("SSL_CERT_FILE", "UV_DEFAULT_INDEX", "UV_INDEX_URL", "HTTPS_PROXY", "NO_PROXY"))
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(
         CUDA_VISIBLE_DEVICES=gpu,
@@ -178,6 +226,10 @@ def _environment(gpu: str, uuid: str) -> dict[str, str]:
         PYTHONNOUSERSITE="1",
         HF_HUB_OFFLINE="1",
     )
+    if frozen:
+        # An editable install in the reused environment may point to a prior checkout.
+        env.update(PYTHONPATH=str(ROOT / "src"), HF_DATASETS_OFFLINE="1", UV_OFFLINE="1")
+        env.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false")
     return env
 
 
@@ -191,31 +243,73 @@ def _run(args: argparse.Namespace) -> None:
         m = json.loads(_required(final).read_bytes())
         if (m.get("stage"), m.get("mode"), m.get("exit_status")) != ("build-report", "benchmark", 0):
             raise ValueError("inspect inconsistent final manifest before resuming")
-        print("Benchmark report already completed. No new GPU work.", flush=True)
+        print("Existing final receipt detected. Leaving it for offline verification without new GPU work.", flush=True)
         return
     _validate(args)
+    lock = os.open(ROOT.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        # One controller at a time across sibling releases in this user's private workspace.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _launch(args, date)
+    finally:
+        os.close(lock)
+
+
+def _launch(args: argparse.Namespace, date: str) -> None:
+    if _night(_now()) != date:
+        raise RuntimeError("missed midnight")
     night = ROOT / "artifacts" / "shared-night" / date
     night.mkdir(mode=0o700, parents=True, exist_ok=False)  # exclusive once per project/date
     gpu, uuid = _select()
     if _night(_now()) != date:
         raise RuntimeError("missed midnight")
-    env = _environment(gpu, uuid)
+    print(f"{_now().isoformat()} admitted physical GPU {gpu}", flush=True)
+    env = _environment(gpu, uuid, frozen=args.eval_only)
+    env["VERIGEN_SHARED_DAY"] = date
+    _verify_holdout(args)
+    if window._idle_uuid(gpu) != uuid:
+        raise RuntimeError("physical GPU changed during admission")
     for stage, cmd in _plan(args, night):
         print(f"{_now().isoformat()} GPU {gpu} {stage}", flush=True)
         with (night / f"{stage}.log").open("x") as log:
-            _child(cmd, env, log, window._remaining(_now()) - 90)
+            print(f"{_now().isoformat()} GPU {gpu} {stage} started", file=log, flush=True)
+            try:
+                _child(cmd, env, log, window._remaining(_now()) - 90)
+            except BaseException as exc:
+                print(f"{_now().isoformat()} {stage} stopped: {type(exc).__name__}", file=log, flush=True)
+                raise
+            print(f"{_now().isoformat()} {stage} exited successfully", file=log, flush=True)
     print("Night run finished", flush=True)
 
 
-def main() -> int:
+def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--uv", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--uv", type=Path, help="Full pipeline including training")
+    mode.add_argument("--eval-only", action="store_true", help="Only evaluate sealed arms with an existing Python environment")
+    parser.add_argument("--python", type=Path, help="Absolute Python path for frozen evaluation")
+    parser.add_argument("--batch-size", type=int)
     for name in ("run-dir", "model-path", "holdout"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--min-disk-gib", default=40, type=int)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.eval_only:
+        if not args.python or not args.python.is_absolute():
+            parser.error("--eval-only needs an absolute --python path")
+        if args.batch_size is None:
+            args.batch_size = 12
+        if args.batch_size < 1:
+            parser.error("batch size must be positive")
+    elif args.python or args.batch_size is not None:
+        parser.error("--python and --batch-size are only for --eval-only")
+    # Resolving the venv executable itself would select the system interpreter.
     for attr in ("run_dir", "model_path", "holdout"):
         setattr(args, attr, getattr(args, attr).resolve())
+    return args
+
+
+def main() -> int:
+    args = _parse()
     os.umask(0o077)
 
     def stop(signum: int, frame: object) -> None:

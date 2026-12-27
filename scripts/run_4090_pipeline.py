@@ -23,11 +23,11 @@ from verigen_rl.utils.seal import DEPS, checksum, seal, verify
 
 if __package__:
     from . import preflight_4090
-    from .evaluate_pool import evaluate
+    from .evaluate_pool import evaluate, warm_votes
     from .provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
 else:
     import preflight_4090
-    from evaluate_pool import evaluate
+    from evaluate_pool import evaluate, warm_votes
     from provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +48,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fetch", action="store_true", help="Populate missing public source snapshots")
     parser.add_argument("--smoke", action="store_true", help="Only local fixture and tiny Qwen3")
     parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--batch-size", default=32, type=int)
     sub = parser.add_subparsers(dest="cmd")
     for name in (*PREP, "eval-all", "build-report"):
         sub.add_parser(name)
@@ -111,6 +112,8 @@ class Pipeline:
             if stage != f"arm{cfg.arm}" or (cfg.tiny, cfg.device) != (a.smoke, "cpu" if a.smoke else "cuda"):
                 raise ValueError("hardware profile mismatch")
             spec["train"] = cfg.model_dump()
+        if stage == "eval-all":
+            spec["batch_size"] = a.batch_size
         if stage == "eval-all" and not a.smoke:
             if not a.holdout:
                 raise ValueError("--holdout required")
@@ -183,6 +186,11 @@ class Pipeline:
                 files.append(tag)
             return files
         if stage == "build-report":
+            if not a.smoke:
+                # The standalone CPU report process has an independent equivalence cache.
+                rows = self.root / "eval-all" / ARMS[0] / "predictions.jsonl"
+                with rows.open() as source:
+                    warm_votes([json.loads(line) for line in source], workers=4)
             build_report(self.root, out)
         else:
             if not a.smoke and not self.hardware:
@@ -203,11 +211,11 @@ class Pipeline:
                         != self.hardware["model_sha256"]
                     ):
                         raise ValueError("snapshot differs from parent arm")
-            from verigen_rl.training.engine import run
-
             if stage == "eval-all":
-                evaluate(self.root, a.holdout, a.model_path)
+                evaluate(self.root, a.holdout, a.model_path, batch_size=a.batch_size)
             else:
+                from verigen_rl.training.engine import run
+
                 result = run(TrainConfig.model_validate(spec["train"]), self.data, out, resume=(out / "run_manifest.json").exists())
                 if stage != "arm0" and result["updates"] < 1:
                     raise ValueError("no optimizer update, refusing to publish checkpoint")

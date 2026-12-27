@@ -55,9 +55,10 @@ def ensure_window() -> str:
         raise RuntimeError("shared requires a single visible GPU 2 or 3 and PCI_BUS_ID ordering")
     if sys.platform != "linux" or sys.implementation.name != "cpython":
         raise RuntimeError("shared requires Linux CPython")
-    left = _remaining(datetime.now(SHANGHAI))
-    if is_shared() and not os.getenv("VERIGEN_SHARED_UUID"):
-        raise RuntimeError("use the midnight shared_night.py controller")
+    now = datetime.now(SHANGHAI)
+    left = _remaining(now)
+    if is_shared() and (not os.getenv("VERIGEN_SHARED_UUID") or os.getenv("VERIGEN_SHARED_DAY") != now.date().isoformat()):
+        raise RuntimeError("use today's midnight shared_night.py controller")
     alarm, _ = signal.getitimer(signal.ITIMER_REAL)
     if signal.getsignal(signal.SIGALRM) != signal.SIG_DFL:
         raise RuntimeError("reserved SIGALRM unavailable")

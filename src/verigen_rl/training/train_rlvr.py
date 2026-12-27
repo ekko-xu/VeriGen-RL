@@ -1,5 +1,4 @@
 """Online Dr. GRPO / DAPO on a shared backbone with separate policy and frozen SFT adapters."""
-
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -34,7 +33,6 @@ def cached_logps(model: PeftModel, codec: Codec, prefix: list[int], batches: lis
     finally:
         model.set_adapter("default")
     return old, reference
-
 
 def online_step(
     model: PeftModel,
@@ -118,7 +116,6 @@ def online_step(
             metrics["loss"] += cfg.ptx_weight * ptx.item()
         stats.update(metrics, grad_norm=update(), updates=epoch + 1)
     return stats
-
 
 def train_rlvr(cfg: TrainConfig, data_dir: Path, out: Path, *, resume: bool = False, sft_dir: Path | None = None) -> dict:
     """Run the audited Arm 3/4 entry point."""

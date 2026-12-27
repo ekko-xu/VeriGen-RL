@@ -248,3 +248,88 @@ def test_cli_rejects_smoke_before_any_sampling_or_reading_heldout_content(gate, 
             gate.main([*args, *flags])
     assert not (folder / "manifest.json").exists()
     assert not (folder / "ledger.sqlite").exists()
+
+
+def test_mbpp_contract_and_repair_import_only_identical_non_target_slots(gate, tmp_path):
+    repair = importlib.import_module("repair_mbpp")
+    m, c, p = records()
+    b = c.model_copy(update={"dataset": "MBPP+", "problem_id": "b"})
+    keys, _ = inputs(tmp_path)
+    keys.append(dict(keys[1], problem_id="b", entry_point="f", reference_code="private reference"))
+    write(tmp_path / "keys.jsonl", keys)
+    legacy = gate._check_keys(tmp_path, [m, c, b, p], legacy=True)
+    current = gate._check_keys(tmp_path, [m, c, b, p])
+    assert current["m"] == m and current["c"] == c
+    assert current["b"].prompt.endswith("named exactly f.") and b.prompt == c.prompt
+    assert not any(s in current["b"].prompt for s in ("assert", "27", "reference", "-4"))
+    model = gate._provider(spec(tmp_path / "providers.yaml"), {"unseen"}, {"teacher"})
+    evidence = {"mode": "synthetic_smoke"}
+    config = gate._config(model, evidence, 4)
+    calls = []
+
+    async def handle(req):
+        calls.append(json.loads(req.content)["messages"][0]["content"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "def f(a): return a"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    async def exercise():
+        old, new = tmp_path / "old", tmp_path / "new"
+        old.mkdir()
+        new.mkdir()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            model.client = client
+            source = await gate._sample(old, legacy, model, evidence)
+            assert len(calls) == 48
+            for _ in range(2):
+                assert repair.import_unaffected(new, current, source, config) == 32
+            final = await gate._sample(new, current, model, evidence)
+            assert final == await gate._sample(new, current, model, evidence)
+            assert len(calls) == 64 and all("named exactly f." in prompt for prompt in calls[48:])
+            assert source[:32] == final[:32]
+            assert all(a.candidate_id != b.candidate_id for a, b in zip(source[32:], final[32:], strict=True))
+            gate._sampling_record(new, evidence, current, final, config)
+            with pytest.raises(ValueError):
+                gate._sampling_record(new, evidence, current, source, config)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("name", [None, "", "x()", "print\nsecret", "if"])
+def test_mbpp_invalid_interface_fails_before_sampling(gate, name):
+    problem = records()[1].model_copy(update={"dataset": "MBPP+"})
+    with pytest.raises(ValueError):
+        gate.with_interface(problem, name)
+
+
+def test_failed_remote_slot_drains_other_paid_responses(gate, tmp_path):
+    model = gate._provider(spec(tmp_path / "provider.yaml"), {"unseen"}, {"teacher"})
+    calls, failed = [], []
+
+    async def handle(req):
+        seed = json.loads(req.content)["seed"]
+        calls.append(seed)
+        if not failed:
+            failed.append(seed)
+            await asyncio.sleep(0)
+            return httpx.Response(400)
+        await asyncio.sleep(0.001)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "solution"}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+        )
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            model.client = client
+            args = tmp_path, {"m": records()[0]}, model, {"mode": "synthetic_smoke"}
+            with pytest.raises(RuntimeError, match="HTTP 400"):
+                await gate._sample(*args)
+            assert len(calls) == 4
+            assert len(await gate._sample(*args)) == 16
+            assert len(calls) == 17 and calls.count(failed[0]) == 2 and len(set(calls)) == 16
+
+    asyncio.run(exercise())

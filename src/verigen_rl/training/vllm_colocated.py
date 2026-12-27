@@ -1,5 +1,4 @@
 """Sequential single-GPU rollout. The worker runs in a separate vLLM environment."""
-
 import gc
 import json
 import os
@@ -41,7 +40,6 @@ def _offload(model: torch.nn.Module, optimizer: torch.optim.Optimizer) -> Iterat
         for state, key in parked:
             state[key] = state[key].to(device)
 
-
 def _worker() -> None:
     """Read public prompt IDs and return completion IDs without re-tokenization."""
     from vllm import LLM, SamplingParams
@@ -57,7 +55,6 @@ def _worker() -> None:
     lora = LoRARequest("policy", 1, str(Path.cwd()))
     result = llm.generate([{"prompt_token_ids": ids}], params, lora_request=lora, use_tqdm=False)
     Path("tokens.json").write_text(json.dumps([list(o.token_ids) for o in result[0].outputs]))
-
 
 def sample_vllm(
     model: torch.nn.Module,
@@ -98,7 +95,6 @@ def sample_vllm(
         ):
             raise ValueError("invalid vLLM response")
         return rows
-
 
 if __name__ == "__main__":
     _worker()

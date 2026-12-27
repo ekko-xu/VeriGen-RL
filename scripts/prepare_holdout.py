@@ -27,11 +27,13 @@ from verigen_rl.verifiers import verify_math
 from verigen_rl.verifiers.code_verifier import _suite
 
 if __package__:
+    from .holdout_interface import with_interface
     from .provider_config import LOOPBACK, SYNTHETIC, check_ood, load_yaml, pooled, provider, validate
     from .provider_config import concurrency as request_limit
     from .provider_config import reserved as _reserved
     from .run_4090_pipeline import FILES, PREP
 else:
+    from holdout_interface import with_interface
     from provider_config import LOOPBACK, SYNTHETIC, check_ood, load_yaml, pooled, provider, validate
     from provider_config import concurrency as request_limit
     from provider_config import reserved as _reserved
@@ -83,7 +85,7 @@ def _upstream(root: Path) -> tuple:
     return test, sources, held, used
 
 
-def _check_keys(folder: Path, test: list[ProblemRecord]) -> dict[str, ProblemRecord]:
+def _check_keys(folder: Path, test: list[ProblemRecord], *, legacy: bool = False) -> dict[str, ProblemRecord]:
     """Check complete coverage and syntax. Never execute private Python tests in this process."""
     public = {p.problem_id: p for p in test if p.dataset != "ProcessBench"}
     pending = set(public)
@@ -93,6 +95,8 @@ def _check_keys(folder: Path, test: list[ProblemRecord]) -> dict[str, ProblemRec
             raise ValueError("duplicate or unexpected key")
         pending.remove(pid)
         key = AnswerKey(**row)
+        if not legacy:
+            public[pid] = with_interface(public[pid], key.entry_point)
         if public[pid].domain == "math":
             if not isinstance(key.answer, str) or key.base_tests or key.plus_tests or not verify_math(key.answer, key.answer):
                 raise ValueError(f"unsupported mathematical key for {pid}")
@@ -181,13 +185,22 @@ async def _sample(
     if config["remote_ood"] and not (allow_remote_ood and model.api_key and httpx.URL(model.base_url).scheme == "https"):
         raise ValueError("remote OOD requires explicit opt-in, HTTPS and credentials")
     count = 0
+    failures = []
     with journal(folder, "ood", config) as log:
 
-        async def generate(pair: tuple[ProblemRecord, int]) -> CandidateSolution:
+        async def generate(pair: tuple[ProblemRecord, int]) -> CandidateSolution | None:
             nonlocal count
             p, i = pair
             cid, prompt, seed = _request(p, i, config["provider"])
-            response = await log.call(cid, model, prompt, seed)
+            if failures:
+                return None
+            try:
+                response = await log.call(cid, model, prompt, seed)
+            except (RuntimeError, ValueError) as exc:
+                # Stop dispatch, but let other paid requests reach the durable journal.
+                print(f"Failed OOD slot {cid} ({type(exc).__name__})", flush=True)
+                failures.append(exc)
+                return None
             count += 1
             if count % 32 == 0:
                 print(f"OOD {count}/{len(public) * 16}", flush=True)
@@ -205,7 +218,10 @@ async def _sample(
             )
 
         async with pooled([model], concurrency):
-            return await bounded(((p, i) for p in public.values() for i in SLOTS), generate, concurrency)
+            rows = await bounded(((p, i) for p in public.values() for i in SLOTS), generate, concurrency)
+            if failures:
+                raise failures[0]
+            return rows
 
 
 def _sampling_record(folder: Path, inputs: dict, public: dict, samples: list[CandidateSolution], expected: dict | None) -> dict:

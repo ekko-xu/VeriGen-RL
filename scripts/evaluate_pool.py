@@ -2,21 +2,29 @@
 
 import gc
 import json
+import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
 from verigen_rl.data import AnswerKey, PoolItem, hard_negative_stratify
 from verigen_rl.data._ledger import digest, encoded, publish
 from verigen_rl.data.candidate_pool import LIMITS, grade_solution
-from verigen_rl.eval.causal_audits import run_audits
+from verigen_rl.data.sft_distill import _INSTRUCTIONS
+from verigen_rl.eval.causal_audits import batch_audits
 from verigen_rl.eval.judge import Judge
 from verigen_rl.eval.report_builder import ARMS, pool_grading
-from verigen_rl.eval.tts_evaluator import tts_evaluate
+from verigen_rl.eval.tts_evaluator import _classes, tts_evaluate
 from verigen_rl.schemas import CandidateSolution, ProblemRecord
 from verigen_rl.training.codec import TooLong
 from verigen_rl.utils.seal import checksum, seal
 from verigen_rl.verifiers import CodeVerdict
+
+if __package__:
+    from .holdout_interface import with_interface
+else:
+    from holdout_interface import with_interface
 
 
 def fixture_inputs(test: list) -> tuple:
@@ -85,10 +93,19 @@ def read_holdout(path: Path, test: list) -> tuple:
         keys[pid] = AnswerKey(**row)
     samples = [CandidateSolution.model_validate_json(line) for line in (path / "pool.jsonl").read_bytes().splitlines()]
     process = [json.loads(line) for line in (path / "process.jsonl").read_bytes().splitlines()]
+    if config.is_file():
+        if __package__:
+            from .prepare_holdout import _sampling_record
+        else:
+            from prepare_holdout import _sampling_record
+
+        public = {p.problem_id: with_interface(p, keys[p.problem_id].entry_point) for p in test if p.dataset != "ProcessBench"}
+        inputs = {"distill": info["distill_sha256"], **{n: expected[n] for n in ("keys.jsonl", "process.jsonl")}}
+        _sampling_record(path, inputs, public, samples, spec)
     return keys, samples, process
 
 
-def grade_pool(root: Path, holdout: Path | None) -> tuple:
+def grade_pool(root: Path, holdout: Path | None, *, workers: int = 1, reuse: Path | None = None) -> tuple:
     """Freeze each outcome once, retaining timed-out slots for all five judges."""
     test = [ProblemRecord.model_validate_json(line) for line in (root / "data/test.jsonl").read_bytes().splitlines()]
     if holdout:
@@ -108,6 +125,8 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
         raise ValueError("expected 16 OOD slots per problem")
     if {c.generator_id for c in samples} - held or any(c.temperature is None for c in samples):
         raise ValueError("unexpected generator or missing usage")
+    if holdout:
+        public = {pid: with_interface(p, keys[pid].entry_point) for pid, p in public.items()}
     samples.sort(key=lambda x: (x.problem_id, x.sample_index))
     key_hashes = {pid: digest(asdict(key)) for pid, key in keys.items()}
     jobs = [
@@ -129,6 +148,10 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
         return {"candidate_id": c["candidate_id"], "verdict": verdict}
 
     out = root / "eval-all"
+    if reuse is not None:
+        _import_grades(reuse, out, jobs, public)
+    if workers > 1:
+        _pregrade(out, jobs, grade, workers)
     candidates = []
     for c, raw in zip(samples, stream(out, "verdicts", jobs, grade, {}), strict=True):
         if raw["candidate_id"] != c.candidate_id:
@@ -181,6 +204,48 @@ def grade_pool(root: Path, holdout: Path | None) -> tuple:
     return rows, keys, pb
 
 
+def _import_grades(previous: Path, out: Path, jobs: list, public: dict) -> None:
+    """Carry over only identical non-MBPP+ inputs, never a verdict by row number alone."""
+    target = out / ".progress/verdicts"
+    target.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for i, job in enumerate(jobs):
+        c = job["candidate"]
+        if public[c["problem_id"]].dataset == "MBPP+":
+            continue
+        name = f"{i:06}.json"
+        path = previous / name
+        if not path.is_file():
+            continue
+        entry = json.loads(path.read_bytes())
+        checksum_value = entry.pop("sha256")
+        if (digest(entry), entry["input"], entry["result"]["candidate_id"]) != (checksum_value, digest(job), c["candidate_id"]):
+            raise ValueError("incompatible previous verification")
+        if not (target / name).exists():
+            seal(target / name, entry | {"sha256": checksum_value})
+        elif checksum(path) != checksum(target / name):
+            raise ValueError("conflicting verification cache")
+        count += 1
+    print("Reused verified non-MBPP+ grades", count, flush=True)
+
+
+def _pregrade(out: Path, jobs: list, grade, workers: int) -> None:
+    """Bound CPU parallelism to independent code sandboxes. Replay in canonical order via stream."""
+    cache = out / ".progress/verdicts"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    def finish(pair: tuple[int, dict]) -> None:
+        i, job = pair
+        path = cache / f"{i:06}.json"
+        if job["domain"] == "code" and not path.exists():
+            payload = {"input": digest(job), "result": grade(job), "tokens": {}}
+            seal(path, payload | {"sha256": digest(payload)})
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for _ in pool.map(finish, enumerate(jobs)):
+            pass
+
+
 def stream(directory: Path, name: str, rows: list, fn, tokens: dict) -> list:
     """One atomic JSON per completed unit, replay checked against frozen inputs on restart."""
     cache = directory / ".progress" / name
@@ -207,49 +272,148 @@ def stream(directory: Path, name: str, rows: list, fn, tokens: dict) -> list:
     return results
 
 
-def evaluate(root: Path, holdout: Path | None, model_path: Path | None) -> None:
+def _token_budget(row: dict, judge: Judge, audit: bool) -> int:
+    """Estimate one padded row including the full generation allowance and any intervention."""
+    scalar = judge.cfg.arm == 1
+    text = _INSTRUCTIONS + encoded({"problem": row["prompt"], "solution": row["solution"]})
+    try:
+        n = len(judge.codec.prompt(text, root=not scalar))
+    except TooLong:
+        return judge.codec.limit  # Judge records the actual failure without dropping the row.
+    if audit:
+        n += 96 + len(judge.codec.encode(encoded(row.get("critique") or "")))
+    return min(judge.codec.limit, n + (0 if scalar else judge.cfg.max_new_tokens))
+
+
+def _infer(rows: list[dict], judge: Judge, keys: dict | None) -> list[tuple[dict, dict]]:
+    """Return results and individual usage, excluding any partial attempts lost to OOM."""
+    if keys is not None:
+        audits = batch_audits(rows, judge, keys, scalar=judge.cfg.arm == 1)
+        return [(r, r["usage"]) for r in audits]
+    replies = judge.batch([(r["prompt"], r["solution"], None) for r in rows])
+    results = []
+    for row, reply in zip(rows, replies, strict=True):
+        fields = {k: reply[k] for k in ("p", "critique", "raw")}
+        if reply["error"]:
+            fields["error"] = reply["error"]
+        results.append((row | fields, {k: reply[k] for k in ("prompt_tokens", "completion_tokens")}))
+    return results
+
+
+def batch_stream(
+    directory: Path, name: str, rows: list[dict], judge: Judge, tokens: dict, *, batch_size: int = 32, keys: dict | None = None
+) -> list[dict]:
+    """Sort pending work by length, atomically seal each row, publish in frozen input order."""
+    import torch
+
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    cache = directory / ".progress" / name
+    cache.mkdir(parents=True, exist_ok=True)
+    results, pending, usage = {}, [], Counter()
+    for i, row in enumerate(rows):
+        path = cache / f"{i:06}.json"
+        if not path.exists():
+            pending.append((_token_budget(row, judge, keys is not None), i))
+            continue
+        entry = json.loads(path.read_bytes())
+        if entry.pop("sha256", None) != digest(entry) or entry["input"] != digest(row):
+            raise ValueError("changed evaluation inputs or progress")
+        results[i] = entry["result"]
+        usage.update(entry["tokens"])
+    pending.sort(key=lambda x: -x[0])
+    print(directory.name, name, f"cached={len(results)}/{len(rows)}", flush=True)
+    start, budget, clock = 0, 28_000, time.monotonic()
+    while start < len(pending):
+        width = pending[start][0]
+        count = min(batch_size, max(1, budget // width), len(pending) - start)
+        indices = [i for _, i in pending[start : start + count]]
+        try:
+            replies = _infer([rows[i] for i in indices], judge, keys)
+        except torch.OutOfMemoryError:
+            if count == 1:
+                raise
+            budget = width * (count // 2)
+            print(directory.name, name, f"OOM at batch={count}, retrying with {count // 2}", flush=True)
+        else:
+            if len(replies) != count:
+                raise ValueError("incomplete evaluation batch")
+            for i, (result, counts) in zip(indices, replies, strict=True):
+                payload = {"input": digest(rows[i]), "result": result, "tokens": counts}
+                seal(cache / f"{i:06}.json", payload | {"sha256": digest(payload)})
+                results[i] = result
+                usage.update(counts)
+            start += count
+            speed = start / max(time.monotonic() - clock, 1e-6)
+            peak = torch.cuda.max_memory_reserved() if judge.cfg.device == "cuda" else 0
+            print(
+                directory.name,
+                name,
+                f"{len(results)}/{len(rows)} batch={count} budget={budget}",
+                f"rows_s={speed:.3f} peak_reserved={peak}",
+                flush=True,
+            )
+            continue
+        # Exit the exception scope first so the traceback no longer pins the failed KV cache.
+        gc.collect()
+        if judge.cfg.device == "cuda":
+            torch.cuda.empty_cache()
+    ordered = [results[i] for i in range(len(rows))]
+    publish(directory / f"{name}.jsonl", map(encoded, ordered))
+    for key, value in usage.items():
+        tokens[key] += value
+    return ordered
+
+
+def warm_votes(rows: list[dict], workers: int = 2) -> None:
+    """Prepare the math-only equivalence cache without inspecting model probabilities or labels."""
+    by_id = {}
+    for row in rows:
+        if row["domain"] == "math":
+            by_id.setdefault(row["problem_id"], []).append(row["solution"])
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for _ in pool.map(_classes, map(tuple, by_id.values())):
+            pass
+
+
+def evaluate(
+    root: Path, holdout: Path | None, model_path: Path | None, *, batch_size: int = 32, workers: int = 1, reuse: Path | None = None
+) -> None:
     """Five sequential loads share the ordered candidate pool. Never load the solver separately."""
     import torch
 
-    rows, keys, pb = grade_pool(root, holdout)
-    for i, arm in enumerate(ARMS):
-        out = root / "eval-all" / arm
-        out.mkdir(exist_ok=True, parents=True)
-        print("Evaluating", arm, flush=True)
-        train = root / f"arm{i}"
-        judge = Judge(train, model_path=model_path)
-
-        def score(row: dict, j=judge) -> dict:
-            try:
-                p, critique = j(row["prompt"], row["solution"])
-            except TooLong:
-                return row | {"p": None, "critique": None, "raw": None, "error": "overlength"}
-            return row | {"p": p, "critique": critique, "raw": j.last_xml}
-
-        pred = stream(out, "predictions", rows, score, judge.tokens)
-        stream(out, "process", pb, score, judge.tokens)
-
-        def audit(row: dict, j=judge, scalar=i == 1) -> dict:
-            errors = []
-
-            def checked(fn, fallback):
-                def call(*args):
-                    try:
-                        return fn(*args)
-                    except TooLong:
-                        errors.append("overlength")
-                        return fallback
-
-                return call
-
-            solver = None if scalar else checked(j.solve, None)
-            return run_audits([row], checked(j, (None, None)), solver, keys)[0] | {"errors": errors}
-
-        stream(out, "audits", [r for r in pred[::16] if r["label"] is not None], audit, judge.tokens)
-        publish(out / "curves.jsonl", map(encoded, tts_evaluate(pred)))
-        publish(out / "dynamics.jsonl", (train / "train.jsonl").read_text().splitlines() if i >= 3 else [])
-        publish(out / "usage.json", [encoded(judge.tokens)])
-        del judge, score, audit
-        gc.collect()
-        if model_path:
-            torch.cuda.empty_cache()
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    rows, keys, pb = grade_pool(root, holdout, workers=workers, reuse=reuse)
+    if model_path is not None:
+        original = torch.cuda.get_per_process_memory_fraction()
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(original, 18_900_000_000 / total))
+    # SymPy starts isolated subprocesses. Overlap that CPU-only work with the first model.
+    background = ThreadPoolExecutor(max_workers=1)
+    ready = background.submit(warm_votes, rows) if model_path is not None else None
+    try:
+        for i, arm in enumerate(ARMS):
+            out = root / "eval-all" / arm
+            out.mkdir(exist_ok=True, parents=True)
+            print("Evaluating", arm, flush=True)
+            train = root / f"arm{i}"
+            judge = Judge(train, model_path=model_path)
+            tokens = {"prompt_tokens": 0, "completion_tokens": 0}
+            pred = batch_stream(out, "predictions", rows, judge, tokens, batch_size=batch_size)
+            batch_stream(out, "process", pb, judge, tokens, batch_size=batch_size)
+            first = [r for r in pred[::16] if r["label"] is not None]
+            batch_stream(out, "audits", first, judge, tokens, keys=keys, batch_size=batch_size)
+            del judge
+            gc.collect()
+            if model_path is not None:
+                torch.cuda.empty_cache()
+            if i == 0 and ready is not None:
+                ready.result()
+            publish(out / "curves.jsonl", map(encoded, tts_evaluate(pred)))
+            publish(out / "dynamics.jsonl", (train / "train.jsonl").read_text().splitlines() if i >= 3 else [])
+            publish(out / "usage.json", [encoded(tokens)])
+    finally:
+        background.shutdown(wait=False, cancel_futures=True)
+        if model_path is not None:
+            torch.cuda.set_per_process_memory_fraction(original)

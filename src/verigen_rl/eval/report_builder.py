@@ -1,5 +1,4 @@
 """Build paired, problem-level comparisons exclusively from sealed five-arm predictions."""
-
 import json
 from pathlib import Path
 
@@ -15,10 +14,8 @@ from .tts_evaluator import KS, tts_evaluate
 ARMS = ("base", "orm", "sft", "rlvr_bin", "rlvr_calib")
 SMOKE = "[SMOKE ONLY - NOT REAL BENCHMARK]"
 
-
 def pool_grading(rows: list[dict]) -> dict:
     """Count each frozen slot once, before any arm-specific filtering."""
-
     def counts(group: list) -> dict:
         n = sum(r["verdict"] == "TIMEOUT" for r in group)
         return {"total_count": len(group), "timeout_count": n, "graded_count": len(group) - n}
@@ -28,23 +25,18 @@ def pool_grading(rows: list[dict]) -> dict:
         report[key] = {v: counts([r for r in rows if r[field] == v]) for v in sorted({r[field] for r in rows})}
     return report
 
-
 def _cols(rows: list, *keys: str) -> list:
     return [[r[k] for r in rows] for k in keys]
 
-
 def _clusters(rows: list) -> tuple:
     return [r["problem_id"] for r in rows], [(r["domain"], r["kind"]) for r in rows]
-
 
 def _exact(a: list, b: list) -> dict:
     gains, losses = (sum(x - y == d for x, y in zip(b, a, strict=True)) for d in (1, -1))
     return {"n": len(a), "gains": gains, "losses": losses, "p": mcnemar_exact(gains, losses) if a else None}
 
-
 def _outcomes(rows: list, key: str = "p") -> list:
     return [r[key] is not None and (r[key] >= 0.5) == r["label"] for r in rows]
-
 
 def _curve(rows: list, orm: list) -> dict:
     """Compare identical draw prefixes, never a continuous expectation in a binary test."""
@@ -58,14 +50,12 @@ def _curve(rows: list, orm: list) -> dict:
             if sub:
                 expected, first, selected = _cols(sub, "pass1", "first", key)
                 other = [ref[r["problem_id"]] for r in sub]
-                cell[key] = paired_means(*_clusters(sub), expected, selected) | {
-                    "timeout_selections": sum(r["timeout_selections"][key] for r in sub),
-                    "vs_first": _exact(first, selected),
-                    "vs_orm": paired_means(*_clusters(sub), other, selected),
-                    "exact_orm": _exact(other, selected),
-                }
+                clusters = _clusters(sub)
+                comparison = cell[key] = paired_means(*clusters, expected, selected)
+                comparison["timeout_selections"] = sum(r["timeout_selections"][key] for r in sub)
+                comparison.update(vs_first=_exact(first, selected), vs_orm=paired_means(*clusters, other, selected))
+                comparison["exact_orm"] = _exact(other, selected)
     return result
-
 
 def _audits(rows: list) -> dict:
     stress = paired_metrics(*_clusters(rows), *_cols(rows, "label", "hard", "p", "stress_p")) if rows else {}
@@ -82,7 +72,6 @@ def _audits(rows: list) -> dict:
                 result[k].update(rate=paired_means(*pair, [0] * len(z), z), shift=paired_means(*pair, p, flip))
     return result
 
-
 def _load(root: Path, mode: str) -> dict:
     receipt = verify(root, "eval-all", mode)
     arms, ids = {}, None
@@ -94,9 +83,8 @@ def _load(root: Path, mode: str) -> dict:
             raise ValueError("missing preflight snapshot")
     for i, name in enumerate(ARMS):
         record = read_manifest(root / f"arm{i}" / "run_manifest.json")
-        if (record.arm, record.mode) != (i, mode) or (
-            mode == "benchmark" and (record.device != "cuda" or record.model_id != "Qwen/Qwen3-4B-Instruct-2507")
-        ):
+        wrong_model = record.device != "cuda" or record.model_id != "Qwen/Qwen3-4B-Instruct-2507"
+        if (record.arm, record.mode) != (i, mode) or (mode == "benchmark" and wrong_model):
             raise ValueError("unverified model")
         if mode == "benchmark":
             source = json.loads((root / f"arm{i}/manifest.json").read_bytes())
@@ -121,15 +109,12 @@ def _load(root: Path, mode: str) -> dict:
         raise ValueError("missing or inconsistent grading coverage")
     return arms
 
-
 def _fmt(v: float | None) -> str:
     return "N/A" if v is None else f"{v:.4g}"
-
 
 def _interval(d: dict, key: str = "delta") -> str:
     bounds = d.get("delta_ci" if key == "delta" else "ci")
     return _fmt(d.get(key)) + (" [" + ", ".join(map(_fmt, bounds)) + "]" if bounds else " [N/A]")
-
 
 def build_report(root: Path, out: Path) -> dict:
     """Enforce provenance before rendering. Recompute statistics from the per-question files."""
@@ -178,13 +163,11 @@ def build_report(root: Path, out: Path) -> dict:
             f"{name} → rlvr_calib · 概率指标取共同合法样本，首条 n={x['n']}，救回 {x['gains']}，改坏 {x['losses']}，McNemar p={_fmt(x['p'])}",
             "指标 | 对照 | 校准臂 [CI] | Δ [CI]",
         )
-        lines.extend(
-            f"{k} | {_fmt(d['base'])} | {_interval(d, 'estimate')} | {_interval(d)}" for k, d in pair.items() if k != "slot0"
-        )
-    table(
-        "候选选解 · 投票限数学，Top2 限代码，详见 statistics.json",
-        "臂 | K | Pass@1 | Maj | BoN [CI] | Weighted [CI] | Top2 | Weighted − ORM BoN [CI] | 回退题数 | BoN 选中超时",
-    )
+        for k, d in pair.items():
+            if k != "slot0":
+                lines.append(f"{k} | {_fmt(d['base'])} | {_interval(d, 'estimate')} | {_interval(d)}")
+    header = "臂 | K | Pass@1 | Maj | BoN [CI] | Weighted [CI] | Top2 | Weighted − ORM BoN [CI] | 回退题数 | BoN 选中超时"
+    table("候选选解 · 投票限数学，Top2 限代码，详见 statistics.json", header)
     for name, v in stats["arms"].items():
         for k, d in v["tts"].items():
             maj, top = (_fmt(d.get(key, {}).get("estimate")) for key in ("majority", "top2"))
@@ -193,10 +176,8 @@ def build_report(root: Path, out: Path) -> dict:
                 f"{name} | {k} | {_fmt(bon['base'])} | {maj} | {_interval(bon, 'estimate')} | {_interval(weighted, 'estimate')} | "
                 f"{top} | {_interval(weighted['vs_orm'])} | {d['fallback']} | {bon['timeout_selections']}"
             )
-    table(
-        "首条候选单轮审计 · 仅统计可判定修订与有效续写",
-        "臂 | 首条可判定 / 全部 | 修订 n/N | 救回 | 改坏 | 净收益 [CI] | ΔAcc | ΔECE | ΔHard FPR | 干预 n | Flip | Δp",
-    )
+    header = "臂 | 首条可判定 / 全部 | 修订 n/N | 救回 | 改坏 | 净收益 [CI] | ΔAcc | ΔECE | ΔHard FPR | 干预 n | Flip | Δp"
+    table("首条候选单轮审计 · 仅统计可判定修订与有效续写", header)
     for name, v in stats["arms"].items():
         a = v["audit"]
         r, f = a["revised"], a["flipped"]

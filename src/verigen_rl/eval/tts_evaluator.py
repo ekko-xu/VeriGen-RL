@@ -1,12 +1,10 @@
 """Frozen, nested K-prefix selection. Gold labels are read only after selection."""
-
 from decimal import Decimal
 from functools import lru_cache
 
 from verigen_rl.verifiers import extract_answer, verify_math
 
 KS = (1, 2, 4, 8, 16)
-
 
 def _check(row: dict) -> None:
     timeout = row.get("verdict") == "TIMEOUT"
@@ -22,15 +20,13 @@ def _check(row: dict) -> None:
     if p is not None and (type(p) not in (float, int) or not 0 <= p <= 1):
         raise ValueError("invalid probability; use None for format failures")
 
-
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=1024)
 def _classes(solutions: tuple[str, ...]) -> tuple[int, ...]:
     """Compare to the earliest representative. Unparseable answers are singletons."""
     reps, groups = {}, []
     for i, text in enumerate(solutions):
-        value = extract_answer(text)
         match = i
-        if value:
+        if value := extract_answer(text):
             try:
                 match = next((j for j, other in reps.items() if verify_math(value, other)), i)
                 reps.setdefault(match, value)
@@ -38,7 +34,6 @@ def _classes(solutions: tuple[str, ...]) -> tuple[int, ...]:
                 match = i  # Unresolved comparison is a singleton, independent of the gold verdict.
         groups.append(match)
     return tuple(groups)
-
 
 def _pick(prob: list, groups: tuple[int, ...]) -> dict[str, list[int]]:
     """Break ties by draw order. If no scores are available, fall back to slot zero."""
@@ -59,7 +54,6 @@ def _pick(prob: list, groups: tuple[int, ...]) -> dict[str, list[int]]:
         picks["top2"] = ranked[:2] or [0]
     return picks
 
-
 def tts_evaluate(rows: list[dict]) -> list[dict]:
     """Each question has 16 ordered candidates. Pass@1 is the uniform one-draw expectation."""
     pools = {}
@@ -76,9 +70,8 @@ def tts_evaluate(rows: list[dict]) -> list[dict]:
             raise ValueError("inconsistent problem identity")
         if any(r.get("slot", i) != i for i, r in enumerate(pool)):
             raise ValueError("unexpected draw order")
-        domain = pool[0]["domain"]
+        domain, probs = pool[0]["domain"], [r["p"] for r in pool]
         groups = _classes(tuple(r["solution"] for r in pool)) if domain == "math" else ()
-        probs = [r["p"] for r in pool]
         for k in KS:
             support = sum(p is not None for p in probs[:k])
             selected = _pick(probs[:k], groups[:k])

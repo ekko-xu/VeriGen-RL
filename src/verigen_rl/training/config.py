@@ -1,5 +1,6 @@
 """One checked configuration for all five arms, on CPU or a single CUDA device."""
 
+import json
 from pathlib import Path
 from typing import Literal, Self
 
@@ -61,4 +62,6 @@ class TrainConfig(BaseModel):
 
     @classmethod
     def read(cls, path: Path, **overrides: object) -> Self:
-        return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) | overrides)
+        # JSON exports may contain 5e-6, which the YAML 1.1 resolver interprets as a string.
+        parse = json.loads if path.suffix == ".json" else yaml.safe_load
+        return cls.model_validate(parse(path.read_text(encoding="utf-8")) | overrides)

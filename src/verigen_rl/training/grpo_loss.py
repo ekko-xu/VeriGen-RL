@@ -1,5 +1,4 @@
 """Token objectives for one or more groups of independent judge completions."""
-
 from math import isfinite
 
 import torch
@@ -25,7 +24,6 @@ def group_advantages(rewards: Tensor, normalize: bool = False) -> tuple[Tensor, 
     if not torch.isfinite(advantages).all():
         raise FloatingPointError("nonfinite advantage")
     return advantages, constant.float().mean().item()
-
 
 def grpo_loss(
     logp: Tensor,

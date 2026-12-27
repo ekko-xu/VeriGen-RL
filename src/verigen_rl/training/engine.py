@@ -1,5 +1,4 @@
 """Native supervised and online training with re-audited inputs and atomic restart points."""
-
 import json
 import math
 from datetime import UTC, datetime
@@ -48,7 +47,6 @@ def _eligible(data: TrainingData, codec: Codec, cfg: TrainConfig, out: Path) -> 
         raise ValueError("no eligible examples after length filtering")
     return TrainingData(data.fingerprint, rows, val, pairs)
 
-
 def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
     """Both RL arms require a completed, compatible and unmodified SFT export."""
     record = read_manifest(path / "run_manifest.json")
@@ -67,7 +65,6 @@ def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
         raise ValueError("incompatible or modified SFT checkpoint")
     return path / "best.safetensors"
 
-
 def _order(data: TrainingData, cfg: TrainConfig) -> list:
     """Aligned ORM/SFT order. Arm 4 samples natural hard negatives without replacement."""
     rows = data.train if cfg.arm >= 3 else data.supervised
@@ -75,7 +72,6 @@ def _order(data: TrainingData, cfg: TrainConfig) -> list:
         return BalancedGroupSampler(rows, seed=cfg.seed).sample(cfg.steps)
     rng = Random(cfg.seed)
     return [r for _ in range(math.ceil(cfg.steps / len(rows))) for r in rng.sample(rows, len(rows))][: cfg.steps]
-
 
 @torch.no_grad()
 def _evaluate(model: nn.Module, codec: Codec, rows: list[PoolItem], cfg: TrainConfig) -> dict:
@@ -95,7 +91,6 @@ def _evaluate(model: nn.Module, codec: Codec, rows: list[PoolItem], cfg: TrainCo
         "val_n": len(rows),
     }
 
-
 @torch.no_grad()
 def _probe(model: nn.Module, codec: Codec, row: PoolItem, cfg: TrainConfig) -> torch.Tensor:
     model.eval()
@@ -104,7 +99,6 @@ def _probe(model: nn.Module, codec: Codec, row: PoolItem, cfg: TrainConfig) -> t
         return torch.stack((raw, model.probabilities(raw), model.temperature)).cpu()
     ids = torch.tensor([codec.prompt(judge_prompt(row))], device=cfg.device)
     return model(input_ids=ids, logits_to_keep=1, use_cache=False).logits.cpu()
-
 
 def run(
     cfg: TrainConfig,

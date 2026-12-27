@@ -1,5 +1,4 @@
 """Shared validation and rollout diagnostics. Missing denominators are explicit nulls."""
-
 from math import fsum
 
 from verigen_rl.rewards import InvalidGenRMOutput, binary_reward, calibrated_brier_reward, parse_genrm_output
@@ -15,7 +14,6 @@ def ece(probs: list[float], labels: list[int]) -> float:
             raise ValueError("invalid prediction or label")
         bins[min(int(p * 10), 9)] += p - y
     return fsum(map(abs, bins)) / len(probs)
-
 
 def score_group(outputs: list[str], verdict: str, arm: int, w_fp: float = 0.0) -> tuple[list[float], dict]:
     """Accuracy counts invalid outputs as misses. Calibration needs a parseable probability."""

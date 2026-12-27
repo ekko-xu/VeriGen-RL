@@ -239,8 +239,8 @@ def _config(path: Path) -> TrainConfig:
     return cfg
 
 
-def require_pass(receipt: Path, model_path: Path, *, shared: bool = False) -> dict:
-    """Recheck the receipt, clock, device identity, snapshot and profile before long runs."""
+def training_record(receipt: Path, model_path: Path) -> dict:
+    """Validate historical training evidence. Never authorizes a live GPU by itself."""
     path = receipt / "preflight.json" if receipt.is_dir() else receipt
     raw = path.read_bytes()
     m = RunManifest.model_validate_json(path.with_name("run_manifest.json").read_bytes())
@@ -257,13 +257,21 @@ def require_pass(receipt: Path, model_path: Path, *, shared: bool = False) -> di
         and m.device == cfg.device
         and m.model_revision == r.get("model_sha256")
         and m.model_id == cfg.model_id
-        and 0 <= (datetime.now(UTC) - m.created_at).total_seconds() < 21600
         and r["status"] == "passed"
         and r["allow_long_run"] is True
         and not r["errors"]
         and _valid_probe(r)
     ):
         raise ValueError("missing, stale, corrupt, or unsuccessful 4090 preflight")
+    return r
+
+
+def require_pass(receipt: Path, model_path: Path, *, shared: bool = False) -> dict:
+    """Recheck the receipt, clock, device identity, snapshot and profile before long runs."""
+    r = training_record(receipt, model_path)
+    if not 0 <= (datetime.now(UTC) - datetime.fromisoformat(r["created_at"])).total_seconds() < 21600:
+        raise ValueError("stale 4090 preflight")
+    path = receipt / "preflight.json" if receipt.is_dir() else receipt
     fresh = _checks(model_path.resolve(), path.parent, False, r["min_disk_gib"], shared)
     fields = ("gpu_uuid", "model_path", "model_sha256", "git_commit", "torch_version", "cuda_version", "sympy_version")
     if fresh["errors"] or any(fresh[k] != r[k] for k in fields):
