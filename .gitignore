@@ -26,25 +26,38 @@ dist/
 *.safetensors
 *.pt
 *.pth
+*.ckpt
+*.bin
+*.gguf
+*.onnx
+*.npz
+*.npy
+*.pkl
+*.parquet
+*.arrow
+*.jsonl
+*.jsonl.*
+*.csv
+*.tsv
+*.db
+*.zip
+*.tar
+*.tar.*
 
 # Private caches and run settings
 /models/
 /private/
 /holdout/
-/providers.yaml
+providers.yaml
+providers.yml
+*.pem
+*.key
+*.p12
+*.pfx
 *.sqlite*
 *.log
 
 # Local inputs and credentials
-*.key
-*.pem
-*.p12
 *.jks
-*.db
-*.jsonl
-*.parquet
-*.bin
-*.ckpt
 *.bundle
 *.tar.gz
-*.zip
