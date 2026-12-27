@@ -44,8 +44,19 @@ def measure(judge, prompts: list, monitor: PeakMonitor) -> tuple[list, dict]:
     return replies, stats
 
 
+def select_prompts(rows: list, judge: Judge) -> list:
+    """Evenly sample each domain's eligible slot-zero inputs, never filtering on grades or prior outputs."""
+    selected = []
+    for domain in ("math", "code"):
+        eligible = [r for r in rows if r["domain"] == domain and r["slot"] == 0 and _token_budget(r, judge, False) * 32 <= 28_000]
+        if len(eligible) < 16:
+            raise ValueError("insufficient single-batch probe inputs")
+        selected.extend(eligible[i * len(eligible) // 16] for i in range(16))
+    return selected
+
+
 def probe(root: Path, holdout: Path, model: Path, device: dict, python: Path, out: Path, eager: bool) -> None:
-    """Take the first eligible slot in each of 32 equal intervals, without labels or predictions."""
+    """Compare the same 16 math and 16 code prompts under the two inference engines."""
     if out.resolve().is_relative_to(root):
         raise ValueError("probe must be outside the evaluation run")
     out.mkdir(mode=0o700)
@@ -58,11 +69,7 @@ def probe(root: Path, holdout: Path, model: Path, device: dict, python: Path, ou
             train = root / f"arm{i}"
             native = Judge(train, model_path=model)
             if i == 0:
-                width = len(rows) // 32
-                selected = [
-                    next(r for r in rows[j * width : (j + 1) * width] if _token_budget(r, native, False) * 32 <= 28_000)
-                    for j in range(32)
-                ]
+                selected = select_prompts(rows, native)
                 prompts = [(r["prompt"], r["solution"], None) for r in selected]
                 report["selection"] = digest([r["candidate_id"] for r in selected])
                 report["token_1472"] = native.codec.decode([1472])

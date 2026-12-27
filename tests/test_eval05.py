@@ -129,3 +129,20 @@ def test_publish_does_not_leave_hashable_partial_file(tmp_path):
     with pytest.raises(InterruptedError):
         publish(tmp_path / "results.jsonl", partial())
     assert not list(tmp_path.iterdir())
+
+
+def test_probe_balanced_short_inputs_even_when_contiguous_ranges_are_over_budget(modules, monkeypatch):
+    probe = importlib.import_module("eval_probe")
+    monkeypatch.setattr(probe, "_token_budget", lambda row, *_: row["size"])
+    rows = [
+        {"domain": domain, "slot": slot, "size": 2048 if i < 32 else 875, "idx": i}
+        for domain in ("math", "code")
+        for i in range(64)
+        for slot in (0, 1)
+    ]
+    chosen = probe.select_prompts(rows, None)
+    assert [r["domain"] for r in chosen] == ["math"] * 16 + ["code"] * 16
+    assert all(r["slot"] == 0 and r["size"] <= 875 for r in chosen)
+    assert [r["idx"] for r in chosen[:16]] == list(range(32, 64, 2))
+    with pytest.raises(ValueError, match="insufficient"):
+        probe.select_prompts(rows[:128], None)
