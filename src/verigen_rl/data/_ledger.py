@@ -4,6 +4,7 @@ import asyncio
 import fcntl
 import json
 import sqlite3
+import subprocess
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
@@ -32,7 +33,7 @@ def digest(value: object) -> str:
 
 def publish(path: Path, lines: Iterable[str]) -> None:
     """Publish a complete snapshot, never append results from previous attempts."""
-    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as f:
         tmp = Path(f.name)
         try:
             for line in lines:
@@ -43,7 +44,7 @@ def publish(path: Path, lines: Iterable[str]) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool = False) -> RunManifest:
+def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool = False, frozen: bool = False) -> RunManifest:
     """Bind this preparation run to the SFT arm. Bind the source tier into the cache key."""
     path = output / "run_manifest.json"
     package = Path(__file__).resolve().parents[1]
@@ -53,29 +54,28 @@ def ensure_manifest(output: Path, fingerprint: str, *, seed: int, pinned: bool =
         for file in (package / module).iterdir()
         if file.suffix in {".py", ".json"}
     }
+    if frozen:
+        # Rebuild the exact preparation fingerprint from the sealed parent commit, never execute historical code.
+        rev = json.loads((output.parent / "prepare-data/manifest.json").read_bytes())["git_commit"]
+        if not pinned or rev != "8df6a187e4417cee2729fb553e2cef1236ee62eb" or not path.is_file():
+            raise ValueError("expected the original v3 benchmark snapshot")
+        for k in sources:
+            original = subprocess.check_output(["git", "show", f"{rev}:src/verigen_rl/{k}"], cwd=package)
+            sources[k] = sha256(original).hexdigest()
     cls = BenchmarkManifest if pinned else RunManifest
     config = digest(["preparation-v2", pinned, fingerprint, seed, sources])
     previous = cls.model_validate_json(path.read_bytes()) if path.exists() else None
-    record = cls(
-        run_id="prep-" + config[:20],
-        mode="benchmark" if pinned else "synthetic_smoke",
-        created_at=previous.created_at if previous else datetime.now(UTC),
-        arm=2,
-        device="cpu",
-        model_id="verigen-data",
-        model_revision="v0.3",
-        seed=seed,
-        config_sha256=config,
-        data_sha256=fingerprint,
-    )
+    run = {"run_id": "prep-" + config[:20], "mode": "benchmark" if pinned else "synthetic_smoke", "arm": 2, "device": "cpu"}
+    run.update(model_id="verigen-data", model_revision="v0.3", seed=seed, config_sha256=config, data_sha256=fingerprint)
+    record = cls(**run, created_at=previous.created_at if previous else datetime.now(UTC))
     if previous and previous != record:
         raise ValueError("dataset, implementation or manifest changed; use a fresh directory")
-    if not previous:
+    if not previous and not frozen:
         publish(path, [record.model_dump_json()])
     return record
 
 
-def checked_run(bundle: "DatasetBundle", output: Path) -> RunManifest:
+def checked_run(bundle: "DatasetBundle", output: Path, *, frozen: bool = False) -> RunManifest:
     """Reaudit before dispatch, binding the in-memory records to the exact files."""
     path = output / "split_audit.json"
     prior = json.loads(path.read_text(encoding="utf-8"))
@@ -88,7 +88,7 @@ def checked_run(bundle: "DatasetBundle", output: Path) -> RunManifest:
         if sha256((output / f"{stem}.jsonl").read_bytes()).hexdigest() != expected:
             raise ValueError("public split changed since audit")
     record = read_manifest(output / "run_manifest.json")
-    return ensure_manifest(output, audit["fingerprint"], seed=record.seed, pinned=record.mode == "benchmark")
+    return ensure_manifest(output, audit["fingerprint"], seed=record.seed, pinned=record.mode == "benchmark", frozen=frozen)
 
 
 def settings(model: Generator) -> dict:

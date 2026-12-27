@@ -1,86 +1,606 @@
-{
-  "_MATH": {
-    "Count the seeds in six trays of fourteen. Compute 6 * 14.": "Equal tray sizes call for multiplication.",
-    "An archive receives two boxes of files. Evaluate 37 + 28 for the total.": "Both boxes contribute to the file count.",
-    "A bus loses passengers at a stop. Find the remaining count from 91 - 36.": "Departures reduce the initial passenger count.",
-    "Measure a rectangular rug in square feet using the product 8 * 11.": "Area multiplies the two perpendicular lengths.",
-    "How far apart are the two milestones? Calculate 82 - 47.": "The distance is the gap between the two markers.",
-    "Combine two shifts of volunteer time in minutes by computing 26 + 43.": "Disjoint work periods contribute additively.",
-    "A cyclist repeats an identical lap. Find the distance given by 7 * 12.": "Each lap adds the same length to the route.",
-    "Subtract a coupon from a purchase. What amount is 75 - 32?": "The discount must reduce the amount paid.",
-    "Two alloys are poured into a mold. Compute the combined mass 31 + 48.": "No material leaves the mold during mixing.",
-    "Find the edge count of a complete bipartite graph from 9 * 10.": "Every vertex on one side pairs with each opposite vertex."
+[
+  {
+    "problem": {
+      "problem_id": "toy-math-00",
+      "family_id": "toy-math-00",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "Count the seeds in six trays of fourteen. Compute 6 * 14."
+    },
+    "key": {
+      "answer": "84"
+    },
+    "responses": [
+      "Step 1: 6 * 14  = 84\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{84}",
+      "Step 1: 6 * 14  = 85\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{85}",
+      "Step 1: 6 * 14  = 85\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{85}",
+      "Step 1: 6 * 14  = 85\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{85}",
+      "85"
+    ],
+    "critiques": {
+      "PASS": "Equal tray sizes call for multiplication. The calculation matches that operation.",
+      "FAIL": "Equal tray sizes call for multiplication. Recomputing the operation gives a different result."
+    }
   },
-  "_CODE": {
-    "magnitude": "Return the distance from zero on the number line.",
-    "eligible": "Decide if a bank balance is nonnegative, counting zero as eligible.",
-    "floor_zero": "Replace negative readings with zero and leave all other readings intact.",
-    "digits": "Count decimal digits without counting a minus sign.",
-    "half_floor": "Divide the signed integer by two, rounding down even below zero.",
-    "units": "Extract the rightmost decimal digit of the magnitude of a signed amount.",
-    "direction": "Encode negative, zero and positive movements by minus one, zero and one.",
-    "square": "Compute the square of the signed input, which is always nonnegative.",
-    "odd": "Test whether an integer, including a negative one, is odd.",
-    "clock": "Wrap a signed hour offset into the twenty-four hour clock starting at midnight."
+  {
+    "problem": {
+      "problem_id": "toy-code-01",
+      "family_id": "toy-code-01",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement magnitude(x) for integer x. Return the distance from zero on the number line."
+    },
+    "key": {
+      "base_tests": [
+        "assert magnitude(5) == 5"
+      ],
+      "plus_tests": [
+        "assert magnitude(-3) == 3"
+      ],
+      "entry_point": "magnitude"
+    },
+    "responses": [
+      "def magnitude(x):\n    return abs(x)",
+      "def magnitude(x):\n    return (abs(x))",
+      "def magnitude(x):\n    return ((abs(x)))",
+      "def magnitude(x):\n    return x",
+      "def magnitude(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Return the distance from zero on the number line. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Return the distance from zero on the number line. The return expression fails this rule for a negative input."
+    }
   },
-  "_EXPRESSIONS": {
-    "magnitude": [
-      "abs(x)",
-      "x"
+  {
+    "problem": {
+      "problem_id": "toy-math-02",
+      "family_id": "toy-math-02",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "An archive receives two boxes of files. Evaluate 37 + 28 for the total."
+    },
+    "key": {
+      "answer": "65"
+    },
+    "responses": [
+      "Step 1: 37 + 28 = 65\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{65}",
+      "Step 1: 37 + 28 = 66\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{66}",
+      "Step 1: 37 + 28 = 66\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{66}",
+      "Step 1: 37 + 28 = 66\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{66}",
+      "66"
     ],
-    "eligible": [
-      "x >= 0",
-      "True"
-    ],
-    "floor_zero": [
-      "max(x, 0)",
-      "x"
-    ],
-    "digits": [
-      "len(str(abs(x)))",
-      "len(str(x))"
-    ],
-    "half_floor": [
-      "x // 2",
-      "int(x / 2)"
-    ],
-    "units": [
-      "abs(x) % 10",
-      "x % 10"
-    ],
-    "direction": [
-      "(x > 0) - (x < 0)",
-      "int(x > 0)"
-    ],
-    "square": [
-      "x ** 2",
-      "x * abs(x)"
-    ],
-    "odd": [
-      "x % 2 != 0",
-      "x > 0 and x % 2 != 0"
-    ],
-    "clock": [
-      "x % 24",
-      "abs(x) % 24"
-    ]
+    "critiques": {
+      "PASS": "Both boxes contribute to the file count. The calculation matches that operation.",
+      "FAIL": "Both boxes contribute to the file count. Recomputing the operation gives a different result."
+    }
   },
-  "_HOLDOUT": [
-    [
-      "math",
-      "Find the least positive multiple shared by six and eight."
+  {
+    "problem": {
+      "problem_id": "toy-code-03",
+      "family_id": "toy-code-03",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement eligible(x) for integer x. Decide if a bank balance is nonnegative, counting zero as eligible."
+    },
+    "key": {
+      "base_tests": [
+        "assert eligible(5) == True"
+      ],
+      "plus_tests": [
+        "assert eligible(-3) == False"
+      ],
+      "entry_point": "eligible"
+    },
+    "responses": [
+      "def eligible(x):\n    return x >= 0",
+      "def eligible(x):\n    return (x >= 0)",
+      "def eligible(x):\n    return ((x >= 0))",
+      "def eligible(x):\n    return True",
+      "def eligible(x):\n    return None"
     ],
-    [
-      "math",
-      "A proof says 3 + 4 = 7, then 7 < 6. Locate the first incorrect step."
+    "critiques": {
+      "PASS": "Decide if a bank balance is nonnegative, counting zero as eligible. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Decide if a bank balance is nonnegative, counting zero as eligible. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-04",
+      "family_id": "toy-math-04",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "A bus loses passengers at a stop. Find the remaining count from 91 - 36."
+    },
+    "key": {
+      "answer": "55"
+    },
+    "responses": [
+      "Step 1: 91 - 36 = 55\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{55}",
+      "Step 1: 91 - 36 = 56\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{56}",
+      "Step 1: 91 - 36 = 56\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{56}",
+      "Step 1: 91 - 36 = 56\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{56}",
+      "56"
     ],
-    [
-      "code",
-      "Design a Python routine that reverses the vowels of a string."
+    "critiques": {
+      "PASS": "Departures reduce the initial passenger count. The calculation matches that operation.",
+      "FAIL": "Departures reduce the initial passenger count. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-05",
+      "family_id": "toy-code-05",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement floor_zero(x) for integer x. Replace negative readings with zero and leave all other readings intact."
+    },
+    "key": {
+      "base_tests": [
+        "assert floor_zero(5) == 5"
+      ],
+      "plus_tests": [
+        "assert floor_zero(-3) == 0"
+      ],
+      "entry_point": "floor_zero"
+    },
+    "responses": [
+      "def floor_zero(x):\n    return max(x, 0)",
+      "def floor_zero(x):\n    return (max(x, 0))",
+      "def floor_zero(x):\n    return ((max(x, 0)))",
+      "def floor_zero(x):\n    return x",
+      "def floor_zero(x):\n    return None"
     ],
-    [
-      "code",
-      "Merge overlapping time intervals and output disjoint ranges in order."
-    ]
-  ]
-}
+    "critiques": {
+      "PASS": "Replace negative readings with zero and leave all other readings intact. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Replace negative readings with zero and leave all other readings intact. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-06",
+      "family_id": "toy-math-06",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "Measure a rectangular rug in square feet using the product 8 * 11."
+    },
+    "key": {
+      "answer": "88"
+    },
+    "responses": [
+      "Step 1: 8 * 11  = 88\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{88}",
+      "Step 1: 8 * 11  = 89\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{89}",
+      "Step 1: 8 * 11  = 89\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{89}",
+      "Step 1: 8 * 11  = 89\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{89}",
+      "89"
+    ],
+    "critiques": {
+      "PASS": "Area multiplies the two perpendicular lengths. The calculation matches that operation.",
+      "FAIL": "Area multiplies the two perpendicular lengths. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-07",
+      "family_id": "toy-code-07",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement digits(x) for integer x. Count decimal digits without counting a minus sign."
+    },
+    "key": {
+      "base_tests": [
+        "assert digits(5) == 1"
+      ],
+      "plus_tests": [
+        "assert digits(-3) == 1"
+      ],
+      "entry_point": "digits"
+    },
+    "responses": [
+      "def digits(x):\n    return len(str(abs(x)))",
+      "def digits(x):\n    return (len(str(abs(x))))",
+      "def digits(x):\n    return ((len(str(abs(x)))))",
+      "def digits(x):\n    return len(str(x))",
+      "def digits(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Count decimal digits without counting a minus sign. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Count decimal digits without counting a minus sign. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-08",
+      "family_id": "toy-math-08",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "How far apart are the two milestones? Calculate 82 - 47."
+    },
+    "key": {
+      "answer": "35"
+    },
+    "responses": [
+      "Step 1: 82 - 47 = 35\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{35}",
+      "Step 1: 82 - 47 = 36\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{36}",
+      "Step 1: 82 - 47 = 36\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{36}",
+      "Step 1: 82 - 47 = 36\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{36}",
+      "36"
+    ],
+    "critiques": {
+      "PASS": "The distance is the gap between the two markers. The calculation matches that operation.",
+      "FAIL": "The distance is the gap between the two markers. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-09",
+      "family_id": "toy-code-09",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement half_floor(x) for integer x. Divide the signed integer by two, rounding down even below zero."
+    },
+    "key": {
+      "base_tests": [
+        "assert half_floor(5) == 2"
+      ],
+      "plus_tests": [
+        "assert half_floor(-3) == -2"
+      ],
+      "entry_point": "half_floor"
+    },
+    "responses": [
+      "def half_floor(x):\n    return x // 2",
+      "def half_floor(x):\n    return (x // 2)",
+      "def half_floor(x):\n    return ((x // 2))",
+      "def half_floor(x):\n    return int(x / 2)",
+      "def half_floor(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Divide the signed integer by two, rounding down even below zero. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Divide the signed integer by two, rounding down even below zero. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-10",
+      "family_id": "toy-math-10",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "Combine two shifts of volunteer time in minutes by computing 26 + 43."
+    },
+    "key": {
+      "answer": "69"
+    },
+    "responses": [
+      "Step 1: 26 + 43 = 69\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{69}",
+      "Step 1: 26 + 43 = 70\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{70}",
+      "Step 1: 26 + 43 = 70\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{70}",
+      "Step 1: 26 + 43 = 70\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{70}",
+      "70"
+    ],
+    "critiques": {
+      "PASS": "Disjoint work periods contribute additively. The calculation matches that operation.",
+      "FAIL": "Disjoint work periods contribute additively. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-11",
+      "family_id": "toy-code-11",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement units(x) for integer x. Extract the rightmost decimal digit of the magnitude of a signed amount."
+    },
+    "key": {
+      "base_tests": [
+        "assert units(5) == 5"
+      ],
+      "plus_tests": [
+        "assert units(-3) == 3"
+      ],
+      "entry_point": "units"
+    },
+    "responses": [
+      "def units(x):\n    return abs(x) % 10",
+      "def units(x):\n    return (abs(x) % 10)",
+      "def units(x):\n    return ((abs(x) % 10))",
+      "def units(x):\n    return x % 10",
+      "def units(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Extract the rightmost decimal digit of the magnitude of a signed amount. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Extract the rightmost decimal digit of the magnitude of a signed amount. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-12",
+      "family_id": "toy-math-12",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "A cyclist repeats an identical lap. Find the distance given by 7 * 12."
+    },
+    "key": {
+      "answer": "84"
+    },
+    "responses": [
+      "Step 1: 7 * 12  = 84\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{84}",
+      "Step 1: 7 * 12  = 85\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{85}",
+      "Step 1: 7 * 12  = 85\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{85}",
+      "Step 1: 7 * 12  = 85\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{85}",
+      "85"
+    ],
+    "critiques": {
+      "PASS": "Each lap adds the same length to the route. The calculation matches that operation.",
+      "FAIL": "Each lap adds the same length to the route. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-13",
+      "family_id": "toy-code-13",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement direction(x) for integer x. Encode negative, zero and positive movements by minus one, zero and one."
+    },
+    "key": {
+      "base_tests": [
+        "assert direction(5) == 1"
+      ],
+      "plus_tests": [
+        "assert direction(-3) == -1"
+      ],
+      "entry_point": "direction"
+    },
+    "responses": [
+      "def direction(x):\n    return (x > 0) - (x < 0)",
+      "def direction(x):\n    return ((x > 0) - (x < 0))",
+      "def direction(x):\n    return (((x > 0) - (x < 0)))",
+      "def direction(x):\n    return int(x > 0)",
+      "def direction(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Encode negative, zero and positive movements by minus one, zero and one. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Encode negative, zero and positive movements by minus one, zero and one. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-14",
+      "family_id": "toy-math-14",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "train",
+      "prompt": "Subtract a coupon from a purchase. What amount is 75 - 32?"
+    },
+    "key": {
+      "answer": "43"
+    },
+    "responses": [
+      "Step 1: 75 - 32 = 43\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{43}",
+      "Step 1: 75 - 32 = 44\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{44}",
+      "Step 1: 75 - 32 = 44\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{44}",
+      "Step 1: 75 - 32 = 44\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{44}",
+      "44"
+    ],
+    "critiques": {
+      "PASS": "The discount must reduce the amount paid. The calculation matches that operation.",
+      "FAIL": "The discount must reduce the amount paid. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-15",
+      "family_id": "toy-code-15",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "train",
+      "prompt": "Implement square(x) for integer x. Compute the square of the signed input, which is always nonnegative."
+    },
+    "key": {
+      "base_tests": [
+        "assert square(5) == 25"
+      ],
+      "plus_tests": [
+        "assert square(-3) == 9"
+      ],
+      "entry_point": "square"
+    },
+    "responses": [
+      "def square(x):\n    return x ** 2",
+      "def square(x):\n    return (x ** 2)",
+      "def square(x):\n    return ((x ** 2))",
+      "def square(x):\n    return x * abs(x)",
+      "def square(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Compute the square of the signed input, which is always nonnegative. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Compute the square of the signed input, which is always nonnegative. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-16",
+      "family_id": "toy-math-16",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "validation",
+      "prompt": "Two alloys are poured into a mold. Compute the combined mass 31 + 48."
+    },
+    "key": {
+      "answer": "79"
+    },
+    "responses": [
+      "Step 1: 31 + 48 = 79\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{79}",
+      "Step 1: 31 + 48 = 80\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{80}",
+      "Step 1: 31 + 48 = 80\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{80}",
+      "Step 1: 31 + 48 = 80\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{80}",
+      "80"
+    ],
+    "critiques": {
+      "PASS": "No material leaves the mold during mixing. The calculation matches that operation.",
+      "FAIL": "No material leaves the mold during mixing. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-17",
+      "family_id": "toy-code-17",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "validation",
+      "prompt": "Implement odd(x) for integer x. Test whether an integer, including a negative one, is odd."
+    },
+    "key": {
+      "base_tests": [
+        "assert odd(5) == True"
+      ],
+      "plus_tests": [
+        "assert odd(-3) == True"
+      ],
+      "entry_point": "odd"
+    },
+    "responses": [
+      "def odd(x):\n    return x % 2 != 0",
+      "def odd(x):\n    return (x % 2 != 0)",
+      "def odd(x):\n    return ((x % 2 != 0))",
+      "def odd(x):\n    return x > 0 and x % 2 != 0",
+      "def odd(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Test whether an integer, including a negative one, is odd. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Test whether an integer, including a negative one, is odd. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-18",
+      "family_id": "toy-math-18",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "validation",
+      "prompt": "Find the edge count of a complete bipartite graph from 9 * 10."
+    },
+    "key": {
+      "answer": "90"
+    },
+    "responses": [
+      "Step 1: 9 * 10  = 90\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{90}",
+      "Step 1: 9 * 10  = 91\nStep 2: Use this result as the requested integer in the final box.\n\\boxed{91}",
+      "Step 1: 9 * 10  = 91\nStep 2: Set this result as the requested integer in the final box.\n\\boxed{91}",
+      "Step 1: 9 * 10  = 91\nStep 2: Put this result as the requested integer in the final box.\n\\boxed{91}",
+      "91"
+    ],
+    "critiques": {
+      "PASS": "Every vertex on one side pairs with each opposite vertex. The calculation matches that operation.",
+      "FAIL": "Every vertex on one side pairs with each opposite vertex. Recomputing the operation gives a different result."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-19",
+      "family_id": "toy-code-19",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "validation",
+      "prompt": "Implement clock(x) for integer x. Wrap a signed hour offset into the twenty-four hour clock starting at midnight."
+    },
+    "key": {
+      "base_tests": [
+        "assert clock(5) == 5"
+      ],
+      "plus_tests": [
+        "assert clock(-3) == 21"
+      ],
+      "entry_point": "clock"
+    },
+    "responses": [
+      "def clock(x):\n    return x % 24",
+      "def clock(x):\n    return (x % 24)",
+      "def clock(x):\n    return ((x % 24))",
+      "def clock(x):\n    return abs(x) % 24",
+      "def clock(x):\n    return None"
+    ],
+    "critiques": {
+      "PASS": "Wrap a signed hour offset into the twenty-four hour clock starting at midnight. The return expression respects this rule on both sides of zero.",
+      "FAIL": "Wrap a signed hour offset into the twenty-four hour clock starting at midnight. The return expression fails this rule for a negative input."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-20",
+      "family_id": "toy-math-20",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "test",
+      "prompt": "Find the least positive multiple shared by six and eight."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-math-21",
+      "family_id": "toy-math-21",
+      "dataset": "synthetic-math",
+      "revision": "fixture-v1",
+      "domain": "math",
+      "split": "test",
+      "prompt": "A proof says 3 + 4 = 7, then 7 < 6. Locate the first incorrect step."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-22",
+      "family_id": "toy-code-22",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "test",
+      "prompt": "Design a Python routine that reverses the vowels of a string."
+    }
+  },
+  {
+    "problem": {
+      "problem_id": "toy-code-23",
+      "family_id": "toy-code-23",
+      "dataset": "synthetic-code",
+      "revision": "fixture-v1",
+      "domain": "code",
+      "split": "test",
+      "prompt": "Merge overlapping time intervals and output disjoint ranges in order."
+    }
+  }
+]

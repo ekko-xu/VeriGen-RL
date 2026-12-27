@@ -25,7 +25,7 @@ def checksum(path: Path) -> str:
 
 def seal(path: Path, record: dict) -> None:
     """Publish atomically without replacing an earlier success, even on concurrent retries."""
-    with NamedTemporaryFile(dir=path.parent) as f:
+    with NamedTemporaryFile(dir=path.parent, suffix=".tmp") as f:
         f.write((encoded(record) + "\n").encode())
         f.flush()
         os.fsync(f.fileno())

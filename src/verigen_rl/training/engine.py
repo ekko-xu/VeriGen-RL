@@ -1,4 +1,5 @@
 """Native supervised and online training with re-audited inputs and atomic restart points."""
+
 import json
 import math
 from datetime import UTC, datetime
@@ -47,6 +48,7 @@ def _eligible(data: TrainingData, codec: Codec, cfg: TrainConfig, out: Path) -> 
         raise ValueError("no eligible examples after length filtering")
     return TrainingData(data.fingerprint, rows, val, pairs)
 
+
 def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
     """Both RL arms require a completed, compatible and unmodified SFT export."""
     record = read_manifest(path / "run_manifest.json")
@@ -65,6 +67,7 @@ def _parent(path: Path, cfg: TrainConfig, data: TrainingData) -> Path:
         raise ValueError("incompatible or modified SFT checkpoint")
     return path / "best.safetensors"
 
+
 def _order(data: TrainingData, cfg: TrainConfig) -> list:
     """Aligned ORM/SFT order. Arm 4 samples natural hard negatives without replacement."""
     rows = data.train if cfg.arm >= 3 else data.supervised
@@ -73,6 +76,7 @@ def _order(data: TrainingData, cfg: TrainConfig) -> list:
     rng = Random(cfg.seed)
     return [r for _ in range(math.ceil(cfg.steps / len(rows))) for r in rng.sample(rows, len(rows))][: cfg.steps]
 
+
 @torch.no_grad()
 def _evaluate(model: nn.Module, codec: Codec, rows: list[PoolItem], cfg: TrainConfig) -> dict:
     model.eval()
@@ -80,16 +84,11 @@ def _evaluate(model: nn.Module, codec: Codec, rows: list[PoolItem], cfg: TrainCo
     logits = torch.stack([predict(model, codec, r) for r in rows])
     labels = [int(r.verdict == "PASS") for r in rows]
     gold = logits.new_tensor(labels)
-    temperature = 1.0
-    if cfg.arm == 1 and cfg.temperature_scaling:
-        temperature = model.fit_temperature(logits, gold)
-    loss = nn.functional.binary_cross_entropy_with_logits(logits / temperature, gold).item()
-    return {
-        "val_loss": loss,
-        "val_ece": ece((logits / temperature).sigmoid().tolist(), labels),
-        "temperature": temperature,
-        "val_n": len(rows),
-    }
+    temperature = model.fit_temperature(logits, gold) if cfg.arm == 1 and cfg.temperature_scaling else 1.0
+    scaled = logits / temperature
+    loss = nn.functional.binary_cross_entropy_with_logits(scaled, gold).item()
+    return {"val_loss": loss, "val_ece": ece(scaled.sigmoid().tolist(), labels), "temperature": temperature, "val_n": len(rows)}
+
 
 @torch.no_grad()
 def _probe(model: nn.Module, codec: Codec, row: PoolItem, cfg: TrainConfig) -> torch.Tensor:
@@ -99,6 +98,7 @@ def _probe(model: nn.Module, codec: Codec, row: PoolItem, cfg: TrainConfig) -> t
         return torch.stack((raw, model.probabilities(raw), model.temperature)).cpu()
     ids = torch.tensor([codec.prompt(judge_prompt(row))], device=cfg.device)
     return model(input_ids=ids, logits_to_keep=1, use_cache=False).logits.cpu()
+
 
 def run(
     cfg: TrainConfig,
@@ -120,25 +120,18 @@ def run(
     identity = digest([cfg.model_dump(), data.fingerprint, checksum(parent) if parent else None])
     out.mkdir(parents=True, exist_ok=True)
     manifest = out / "run_manifest.json"
+    fields = {"run_id": f"arm{cfg.arm}-{identity[:16]}", "arm": cfg.arm}
+    fields.update(config_sha256=identity, data_sha256=data.fingerprint)
     if resume:
         record = manifest_cls.model_validate_json(manifest.read_bytes())
-        if (
-            record.config_sha256 != identity
-            or record.run_id != "arm" + str(cfg.arm) + "-" + identity[:16]
-            or TrainConfig.read(out / "config.json") != cfg
-            or record.data_sha256 != data.fingerprint
-            or record.arm != cfg.arm
-        ):
+        if any(getattr(record, k) != v for k, v in fields.items()) or TrainConfig.read(out / "config.json") != cfg:
             raise ValueError("changed config or inputs on restart")
     else:
         if any(out.iterdir()):
             raise FileExistsError("choose an empty directory or --resume")
         record = manifest_cls(
             mode="benchmark" if formal else "synthetic_smoke",
-            run_id="arm" + str(cfg.arm) + "-" + identity[:16],
-            arm=cfg.arm,
-            config_sha256=identity,
-            data_sha256=data.fingerprint,
+            **fields,
             created_at=datetime.now(UTC),
             seed=cfg.seed,
             device=cfg.device,
@@ -228,20 +221,11 @@ def run(
             save_file(state(model), out / "best.tmp")
             (out / "best.tmp").replace(out / "best.safetensors")
         if saving:
-            torch.save(
-                {
-                    "weights": state(model),
-                    "identity": identity,
-                    "initial": initial,
-                    "optimizer": optimizer.state_dict(),
-                    "schedule": scheduler.state_dict(),
-                    "history": history,
-                    "best": best,
-                    "best_probe": best_probe,
-                    "stale": stale,
-                },
-                out / "next.tmp",
-            )
+            snapshot = {"weights": state(model), "identity": identity, "initial": initial}
+            snapshot.update(optimizer=optimizer.state_dict(), schedule=scheduler.state_dict())
+            snapshot.update(history=history, best=best, best_probe=best_probe, stale=stale)
+            torch.save(snapshot, out / "next.tmp")
+            del snapshot
             (out / "next.tmp").replace(ckpt)
         with (out / "train.jsonl").open("a", encoding="utf-8") as log:
             log.write(line + "\n")
@@ -251,16 +235,9 @@ def run(
     after = hashes(model)
     if any(initial.get(k) != after.get(k) for k in ("base", "reference")):
         raise RuntimeError("a frozen parameter changed")
-    summary = {
-        "run_id": record.run_id,
-        "mode": record.mode,
-        "before": initial,
-        "after": after,
-        "updates": sum(h["updates"] for h in history),
-        "steps": len(history),
-        "peak_vram_mb": max(h["peak_vram_mb"] for h in history),
-        "early_stopped": stale >= cfg.patience,
-    }
+    summary = {"run_id": record.run_id, "mode": record.mode, "before": initial, "after": after}
+    summary.update(updates=sum(h["updates"] for h in history), steps=len(history))
+    summary.update(peak_vram_mb=max(h["peak_vram_mb"] for h in history), early_stopped=stale >= cfg.patience)
     if summary["updates"]:
         summary["best_sha256"] = checksum(out / "best.safetensors")
         if cfg.tiny:

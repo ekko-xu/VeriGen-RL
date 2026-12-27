@@ -1,4 +1,5 @@
 """Bound float32 vocabulary temporaries to one block, including during backward."""
+
 from collections.abc import Iterator
 from typing import Any
 
@@ -19,8 +20,10 @@ def _blocks(x: Tensor, size: int) -> Iterator[tuple[int, slice]]:
         for start in range(0, x.size(1), size):
             yield batch, slice(start, start + size)
 
+
 def _dtype(x: Tensor) -> torch.dtype:
     return torch.float64 if x.dtype == torch.float64 else torch.float32
+
 
 def _logp(x: Tensor, valid: Tensor | None) -> Tensor:
     x = x.to(_dtype(x))
@@ -28,9 +31,11 @@ def _logp(x: Tensor, valid: Tensor | None) -> Tensor:
         x = x.masked_fill(~valid[..., None], 0)
     return F.log_softmax(x, -1)
 
+
 def _log_ratio(logp: Tensor, logq: Tensor) -> Tensor:
     """Zero policy mass has zero KL contribution, including shared grammar exclusions."""
     return (logp - logq).masked_fill(logp.isneginf(), 0)
+
 
 class _Rows(torch.autograd.Function):
     """Save only input references. Recompute each block and write gradients in input dtype."""
@@ -73,6 +78,7 @@ class _Rows(torch.autograd.Function):
                 dx[idx] = local * scale
         return dx, dy, None, None
 
+
 def chunked_selective_log_softmax(logits: Tensor, target_ids: Tensor, chunk_size: int = 32) -> Tensor:
     """Gather one log probability per row. Callers align causal positions before this step."""
     if logits.shape[:-1] != target_ids.shape or target_ids.dtype != torch.long:
@@ -80,6 +86,7 @@ def chunked_selective_log_softmax(logits: Tensor, target_ids: Tensor, chunk_size
     if logits.ndim == 2:
         return _Rows.apply(logits[None], target_ids[None], None, chunk_size)[0]
     return _Rows.apply(logits, target_ids, None, chunk_size)
+
 
 @torch.no_grad()
 def chunked_entropy(logits: Tensor, chunk_size: int = 32) -> Tensor:
@@ -92,12 +99,14 @@ def chunked_entropy(logits: Tensor, chunk_size: int = 32) -> Tensor:
         result[idx] = -(logp.exp() * logp.masked_fill(logp.isneginf(), 0)).sum(-1)
     return result
 
+
 def k3(policy_logp: Tensor, ref_logp: Tensor) -> Tensor:
     """Sampled KL(policy || ref) for actions drawn from policy, before masking."""
     if policy_logp.shape != ref_logp.shape:
         raise ValueError("policy/reference shapes must match")
     delta = ref_logp.to(_dtype(ref_logp)) - policy_logp.to(_dtype(policy_logp))
     return torch.expm1(delta) - delta
+
 
 def chunked_kl_divergence(
     policy_logits: Tensor,

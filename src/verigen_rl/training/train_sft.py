@@ -1,4 +1,5 @@
 """Teacher-forced critique training and a validation-only binary likelihood probe."""
+
 from pathlib import Path
 
 import torch
@@ -24,6 +25,7 @@ def assistant_tokens(codec: Codec, prompt: str, xml: str) -> tuple[Tensor, Tenso
     labels[:, : len(prefix)] = -100
     return ids, labels
 
+
 def assistant_only_loss(logits: Tensor, labels: Tensor, chunk_size: int = 16) -> Tensor:
     """Mean CE for already aligned predictions. Masked target positions have zero gradient."""
     valid = labels != -100
@@ -32,6 +34,7 @@ def assistant_only_loss(logits: Tensor, labels: Tensor, chunk_size: int = 16) ->
     logp = chunked_selective_log_softmax(logits, labels.masked_fill(~valid, 0), chunk_size)
     return -logp[valid].mean()
 
+
 def sft_loss(model: nn.Module, codec: Codec, row: PoolItem, xml: str, chunk_size: int) -> Tensor:
     """The preceding causal logit predicts each retained target. Never project prompt rows."""
     ids, labels = assistant_tokens(codec, judge_prompt(row), xml)
@@ -39,6 +42,7 @@ def sft_loss(model: nn.Module, codec: Codec, row: PoolItem, xml: str, chunk_size
     indices = torch.where(labels[0] != -100)[0]
     logits = model(input_ids=ids.to(device), use_cache=False, logits_to_keep=(indices - 1).to(device)).logits
     return assistant_only_loss(logits, labels[:, indices].to(device), chunk_size)
+
 
 @torch.no_grad()
 def verdict_logit(model: nn.Module, codec: Codec, row: PoolItem) -> Tensor:
@@ -55,6 +59,7 @@ def verdict_logit(model: nn.Module, codec: Codec, row: PoolItem) -> Tensor:
         return chunked_selective_log_softmax(logits, ids[:, -len(target) :]).sum()
 
     return score("PASS") - score("FAIL")
+
 
 def train_sft(cfg: TrainConfig, data_dir: Path, out: Path, *, resume: bool = False, sft_dir: Path | None = None) -> dict:
     """Run the audited Arm 2 entry point."""

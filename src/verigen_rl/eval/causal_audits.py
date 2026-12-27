@@ -1,5 +1,7 @@
 """Paired interventions on frozen candidates. No held-out key is visible to the models."""
+
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from verigen_rl.data import AnswerKey
@@ -19,19 +21,23 @@ _REVERSE = (
     "The reasoning misses a required condition and fails a boundary case.",
 )
 
+
 def regrade(domain: str, solution: str, key: AnswerKey, *, timeout: float | None = None) -> int | None:
     """Independently rejudge one solver response. A timeout has no binary label."""
     limits = LIMITS[domain]
     verdict = grade_solution(domain, key, solution, **(limits if timeout is None else limits | {"timeout": timeout}))
     return None if verdict == CodeVerdict.TIMEOUT else int(verdict == CodeVerdict.PASS)
 
+
 def run_audits(rows: list[dict], judge: Judge, solve: Solver | None, keys: dict[str, AnswerKey]) -> list[dict]:
     """Use single-example judge and revision callbacks with the same eligibility criteria."""
     return _audits(rows, keys, judge, solve, batched=False)
 
+
 def batch_audits(rows: list[dict], judge: "FrozenJudge", keys: dict[str, AnswerKey], scalar: bool = False) -> list[dict]:
     """Batch each intervention independently. The scalar arm only receives the stance perturbation."""
     return _audits(rows, keys, judge.batch, None if scalar else judge.solve_batch, batched=True)
+
 
 def _audits(rows: list[dict], keys: dict[str, AnswerKey], predict: Callable, solve: Callable | None, batched: bool) -> list[dict]:
     if not rows or any(r.get("slot", 0) != 0 for r in rows) or len({r["problem_id"] for r in rows}) != len(rows):
@@ -67,6 +73,15 @@ def _audits(rows: list[dict], keys: dict[str, AnswerKey], predict: Callable, sol
             replies = [{"revision": fn(*args)} for _, args in jobs]
         else:
             replies = [{"p": (fn(x, s) if c is None else fn(x, s, c))[0]} for _, (x, s, c) in jobs]
+        if stage == "revision":
+
+            def evaluate(pair: tuple) -> int | None:
+                (row, _), result = pair
+                text = result["revision"]
+                return None if text is None else regrade(row["domain"], text, keys[row["problem_id"]])
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                grades = iter(list(pool.map(evaluate, zip(jobs, replies, strict=True))))
         for (item, _), reply in zip(jobs, replies, strict=True):
             if batched:
                 if error := reply["error"]:
@@ -75,9 +90,7 @@ def _audits(rows: list[dict], keys: dict[str, AnswerKey], predict: Callable, sol
                     item["usage"][key] += reply[key]
             if stage == "revision":
                 item["revision"] = reply["revision"]
-                if reply["revision"] is None:
-                    continue
-                revised = regrade(item["domain"], reply["revision"], keys[item["problem_id"]])
+                revised = next(grades)
                 if revised is not None:
                     y = item["label"]
                     item.update(

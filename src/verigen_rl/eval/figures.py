@@ -1,4 +1,5 @@
 """Deterministic, headless diagnostic figures from audited per-example data."""
+
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -19,9 +20,11 @@ _STYLE = [
     for i, (c, n, m) in enumerate(zip(_COLORS, _NAMES, "os^DP", strict=True))
 ]
 
+
 def _mean(values) -> float:
     valid = [v for v in values if v is not None]
     return float(np.mean(valid)) if valid else np.nan
+
 
 def _bars(ax, values: list[float]) -> None:
     """Missing estimates retain their own slot and have no bar."""
@@ -35,6 +38,7 @@ def _bars(ax, values: list[float]) -> None:
         x, label = (value, f"{value:.1%}") if np.isfinite(value) else (0, "N/A")
         dx, align = (5, "left") if x >= 0 else (-5, "right")
         ax.annotate(label, (x, row), (dx, 0), textcoords="offset points", ha=align, va="center")
+
 
 @mpl.rc_context({"svg.fonttype": "none", "svg.hashsalt": "verigen", "text.color": "#17324A"})
 def draw_figures(out: Path, arms: dict[str, dict], watermark: str) -> None:

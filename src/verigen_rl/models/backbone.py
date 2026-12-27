@@ -10,6 +10,7 @@ from safetensors.torch import load_file
 from torch import Tensor, nn
 from transformers import AutoModelForCausalLM, Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
+from verigen_rl.training.codec import _tiny_spec
 from verigen_rl.training.config import TrainConfig
 
 from .scalar_orm import ScalarORM
@@ -57,22 +58,7 @@ def build_model(cfg: TrainConfig, sft: Path | None = None) -> nn.Module:
     dtype = getattr(torch, cfg.dtype)
     if cfg.tiny:
         cls, spec = (Qwen3ForCausalLM, Qwen3Config) if cfg.model_id == "tiny-qwen3" else (Qwen2ForCausalLM, Qwen2Config)
-        base = cls(
-            spec(
-                head_dim=16,
-                vocab_size=256,
-                hidden_size=64,
-                intermediate_size=128,
-                num_hidden_layers=2,
-                num_attention_heads=4,
-                num_key_value_heads=2,
-                max_position_embeddings=cfg.max_seq_len,
-                pad_token_id=0,
-                eos_token_id=1,
-                attention_dropout=0.0,
-                tie_word_embeddings=False,
-            )
-        ).to(dtype=dtype)
+        base = cls(spec(max_position_embeddings=cfg.max_seq_len, **_tiny_spec()["model"])).to(dtype=dtype)
     else:
         base = AutoModelForCausalLM.from_pretrained(
             cfg.model_path, local_files_only=True, trust_remote_code=False, dtype=dtype, attn_implementation="sdpa"

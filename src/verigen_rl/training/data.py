@@ -22,11 +22,11 @@ class TrainingData:
     supervised: list[tuple[PoolItem, str]]
 
 
-def load_data(root: Path) -> TrainingData:
+def load_data(root: Path, *, frozen: bool = False) -> TrainingData:
     """Re-audit full splits and replay the selected pool and every teacher job before loading weights."""
     splits = [(root / f"{k}.jsonl").read_bytes().splitlines() for k in ("train", "val", "test")]
     bundle = DatasetBundle(*(tuple(map(ProblemRecord.model_validate_json, lines)) for lines in splits), {})
-    run = checked_run(bundle, root)
+    run = checked_run(bundle, root, frozen=frozen)
     pc, rows = read_pool(root, bundle, run)
     train = [r for r in rows if r.problem.split == "train"]
     with replay(root, "teacher", run) as (log, tc):

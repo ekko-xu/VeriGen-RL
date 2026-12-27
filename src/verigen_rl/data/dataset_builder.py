@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from verigen_rl.schemas import ProblemRecord
 
-from ._ledger import publish
+from ._ledger import ensure_manifest, publish
 from .leakage_guard import assert_zero_leakage, prompt_sha256
 
 
@@ -116,8 +116,7 @@ def _key(name: str, row: dict) -> AnswerKey:
         return AnswerKey(answer=answer.strip())
     if not isinstance(row["test_list"], list) or not isinstance(row.get("challenge_test_list") or [], list):
         raise TypeError("MBPP tests must be lists")
-    tests = tuple(row["test_list"])
-    extra = tuple(row.get("challenge_test_list") or ())
+    tests, extra = tuple(row["test_list"]), tuple(row.get("challenge_test_list") or ())
     if not extra:
         tests, extra = tests[:-1], tests[-1:]  # train-only proxy, never EvalPlus
     if not tests or not extra or not all(isinstance(t, str) and t.strip() for t in tests + extra):
@@ -134,8 +133,7 @@ def _key(name: str, row: dict) -> AnswerKey:
 
 def _standard(cache: Path, offline: bool, val_fraction: float, seed: int, exclude: frozenset[str]) -> DatasetBundle:
     staged, test, keys = [], [], {}
-    excluded = set()
-    val_families = set()
+    excluded, val_families = set(), set()
     for name, spec in _SOURCES.items():
         rows, revision = _source_rows(cache, name, spec, offline)
         families = set()
@@ -156,15 +154,9 @@ def _standard(cache: Path, offline: bool, val_fraction: float, seed: int, exclud
             if not held and (hit := exclude.intersection((family, sha256(family.encode()).hexdigest()))):
                 excluded.update(hit)
                 continue
-            item = ProblemRecord(
-                problem_id=pid,
-                family_id=family,
-                prompt=text,
-                dataset=name,
-                revision=revision,
-                split="test" if held else "train",
-                domain="code" if name in {"MBPP", "MBPP+", "HumanEval+"} else "math",
-            )
+            source = {"problem_id": pid, "family_id": family, "prompt": text, "dataset": name, "revision": revision}
+            domain = "code" if name in {"MBPP", "MBPP+", "HumanEval+"} else "math"
+            item = ProblemRecord(**source, split="test" if held else "train", domain=domain)
             if held:
                 test.append(item)
             else:
@@ -204,8 +196,6 @@ def build_dataset(
     The private cache contains one native <dataset>.jsonl per source, merging
     ProcessBench's four splits. Pass offline=False only to populate missing snapshots.
     """
-    from ._ledger import ensure_manifest
-
     if not 0 < val_fraction < 1:
         raise ValueError("val_fraction must lie in (0, 1)")
     output = Path(output_dir)
@@ -224,15 +214,10 @@ def build_dataset(
         raise ValueError("private keys must cover exactly the development pools")
     output.mkdir(parents=True, exist_ok=True)
     audit = assert_zero_leakage(bundle.train, bundle.val, bundle.test, audit_path=output / "split_audit.json")
-    pinned = (
-        not fixture
-        and len(bundle.test) == 4442
-        and all(
-            (meta := cache / f"{name}.source.json").exists()
-            and re.fullmatch("[0-9a-f]{40}", json.loads(meta.read_bytes())["revision"])
-            for name in _SOURCES
-        )
-    )
+    pinned = False
+    if not fixture and len(bundle.test) == 4442:
+        sources = (cache / f"{name}.source.json" for name in _SOURCES)
+        pinned = all(meta.exists() and re.fullmatch("[0-9a-f]{40}", json.loads(meta.read_bytes())["revision"]) for meta in sources)
     ensure_manifest(output, audit["fingerprint"], seed=seed, pinned=pinned)
     for split, rows in (("train", bundle.train), ("val", bundle.val), ("test", bundle.test)):
         publish(output / f"{split}.jsonl", (r.model_dump_json() for r in rows))

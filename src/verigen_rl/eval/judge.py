@@ -1,4 +1,5 @@
 """Frozen five-arm inference. Greedy decoding never consults a grading key."""
+
 import json
 from contextlib import ExitStack
 from html import escape
@@ -15,6 +16,13 @@ from verigen_rl.schemas.records import read_manifest
 from verigen_rl.training.codec import ROOT, STOP, Codec, TooLong
 from verigen_rl.training.config import TrainConfig
 from verigen_rl.training.engine import checksum
+
+
+def assemble_xml(prefix: str, suffix: str) -> str:
+    """Complete only the closing root fragment carried by the token that ended confidence."""
+    body, tag, tail = suffix.partition(STOP)
+    close = "</verification>"
+    return ROOT + prefix + (body + tag + close if tag and close.startswith(tail.strip()) else suffix)
 
 
 def _export(path: Path, parent_hash: str | None = None) -> tuple:
@@ -34,10 +42,11 @@ def _export(path: Path, parent_hash: str | None = None) -> tuple:
         raise ValueError("incomplete or modified checkpoint")
     return cfg, run, summary
 
+
 class Judge:
     """Restore the exported best policy, including the validation-fitted ORM temperature."""
 
-    def __init__(self, train_dir: Path, parent: Path | None = None, model_path: Path | None = None):
+    def __init__(self, train_dir: Path, parent: Path | None = None, model_path: Path | None = None, *, merge: bool = False):
         rl = TrainConfig.read(train_dir / "config.json").arm >= 3
         parent = parent or train_dir.parent / "arm2"
         if rl:
@@ -53,15 +62,23 @@ class Judge:
             raise ValueError("initial model hash mismatch")
         if cfg.arm:
             restore(self.model, load_file(train_dir / "best.safetensors"))
+        if rl:
+            self.model.delete_adapter("reference")
+        net = self.model.backbone if cfg.arm == 1 else self.model
+        if cfg.device == "cuda" and net.config._attn_implementation != "sdpa":
+            raise ValueError("cached boolean masks require SDPA")
         self.model.requires_grad_(False).eval()
+        self._pristine = {}
+        if merge and cfg.arm >= 2:
+            self._pristine = {p: p.to("cpu", copy=True) for k, p in net.named_parameters() if k.endswith("base_layer.weight")}
+            net.merge_adapter()
         self.tokens = {"prompt_tokens": 0, "completion_tokens": 0}
         self.last_xml: str | None = None
 
     def _decode(self, model: torch.nn.Module, x: torch.Tensor, mask: torch.Tensor, grammar: list, verify: bool) -> list:
         """Synchronize once per block. Trim each row at its own EOS/XML boundary, then compact its KV cache."""
         codec, cache = self.codec, None
-        width = x.shape[1]
-        limit = len(grammar) or self.cfg.max_new_tokens
+        width, limit = x.shape[1], len(grammar) or self.cfg.max_new_tokens
         pos = (mask.long().cumsum(1) - 1).clamp_min_(0)
         mask = torch.nn.functional.pad(mask, (0, limit), value=True)
         active = list(range(len(x)))
@@ -89,15 +106,14 @@ class Judge:
                 continue
             keep = []
             for j, tokens in enumerate(torch.cat(block, 1).tolist()):
-                index = active[j]
-                seq = sequences[index]
-                check_stop = verify and STOP in codec.decode(seq[-12:] + tokens)
+                index, seq = active[j], sequences[active[j]]
+                check_stop = verify and STOP in codec.decode(seq[-len(STOP) :] + tokens)
                 for token in tokens:
                     counts[index] += 1
                     if token == codec.eos:
                         break
                     seq.append(token)
-                    if check_stop and STOP in codec.decode(seq[-12:]):
+                    if check_stop and STOP in codec.decode(seq[-len(STOP) :]):
                         break
                 else:
                     keep.append(j)
@@ -111,16 +127,34 @@ class Judge:
                 active = [active[j] for j in keep]
         return [(codec.decode(seq), n) for seq, n in zip(sequences, counts, strict=True)]
 
+    def _generate(self, group: list, offset: int, solve: bool) -> list:
+        ids = [x for _, x, _ in group]
+        width = max(map(len, ids))
+        pad = [width - len(row) for row in ids]
+        x = torch.tensor([[self.codec.pad] * n + row for n, row in zip(pad, ids, strict=True)], device=self.cfg.device)
+        mask = torch.arange(x.shape[1], device=x.device) >= torch.tensor(pad, device=x.device)[:, None]
+        if self.cfg.arm == 1 and not solve:
+            return [(p, 0) for p in self.model.probabilities(self.model(x, mask)).tolist()]
+        model = self.model.backbone if self.cfg.arm == 1 else self.model
+        with ExitStack() as stack:
+            if solve and self.cfg.arm:
+                if self._pristine:  # BF16 subtraction alone does not restore the original weights.
+                    model.unmerge_adapter()
+                    for weight, original in self._pristine.items():
+                        weight.copy_(original)
+                    stack.callback(model.merge_adapter)
+                stack.callback(model.requires_grad_, False)
+                stack.enter_context(model.disable_adapter())
+            return self._decode(model, x, mask, [] if solve else self.codec.grammar[offset:], not solve)
+
     @torch.inference_mode()
     def _batch(self, requests: list, solve: bool) -> list[dict]:
         orm = self.cfg.arm == 1 and not solve
         outputs, groups = [], {}
         for prompt, solution, critique in requests:
-            fields = {"problem": prompt, "solution": solution}
-            if solve:
-                fields["critique"] = critique
-            elif orm and critique is not None:
+            if orm and critique is not None:
                 raise ValueError("ORM cannot continue a critique")
+            fields = {"problem": prompt, "solution": solution, **({"critique": critique} if solve else {})}
             instruction = "Revise this solution once. Return only the revised solution.\n" if solve else _INSTRUCTIONS
             prefix = "" if solve or critique is None else f"<critique>{escape(critique)}</critique>"
             forced = self.codec.encode(prefix)
@@ -134,31 +168,17 @@ class Judge:
                 output["error"] = "overlength"
                 continue
             output["prompt_tokens"] = len(ids)
-            offset = 5 if prefix and self.codec.grammar else 0
-            groups.setdefault(offset, []).append((output, ids, prefix))
+            groups.setdefault(5 if prefix and self.codec.grammar else 0, []).append((output, ids, prefix))
         for offset, group in groups.items():
-            width = max(len(ids) for _, ids, _ in group)
-            pad = [width - len(ids) for _, ids, _ in group]
-            x = torch.tensor(
-                [[self.codec.pad] * n + ids for n, (_, ids, _) in zip(pad, group, strict=True)], device=self.cfg.device
-            )
-            mask = torch.arange(width, device=x.device) >= torch.tensor(pad, device=x.device)[:, None]
-            if orm:
-                for (row, _, _), p in zip(group, self.model.probabilities(self.model(x, mask)).tolist(), strict=True):
-                    row["p"] = p
-                continue
-            model = self.model.backbone if self.cfg.arm == 1 else self.model
-            with ExitStack() as stack:
-                if solve and self.cfg.arm:
-                    stack.callback(model.requires_grad_, False)  # PEFT re-enables gradients on exit.
-                    stack.enter_context(model.disable_adapter())
-                answers = self._decode(model, x, mask, [] if solve else self.codec.grammar[offset:], not solve)
-            for (row, _, prefix), (suffix, n) in zip(group, answers, strict=True):
+            answers = self._generate(group, offset, solve)
+            for (row, _, prefix), (answer, n) in zip(group, answers, strict=True):
                 row["completion_tokens"] = n
-                if solve:
-                    row["revision"] = suffix
+                if solve or orm:
+                    row["revision" if solve else "p"] = answer
                     continue
-                row["raw"] = ROOT + prefix + suffix + ("</verification>" if suffix.rstrip().endswith(STOP) else "")
+                row["raw"] = assemble_xml(prefix, answer)
+                if not row["raw"].endswith(STOP + "</verification>"):
+                    continue
                 try:
                     report = parse_genrm_output(row["raw"])
                 except InvalidGenRMOutput:

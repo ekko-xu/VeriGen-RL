@@ -5,7 +5,9 @@ import json
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 
 from verigen_rl.data import AnswerKey, PoolItem, hard_negative_stratify
@@ -15,7 +17,7 @@ from verigen_rl.data.sft_distill import _INSTRUCTIONS
 from verigen_rl.eval.causal_audits import batch_audits
 from verigen_rl.eval.judge import Judge
 from verigen_rl.eval.report_builder import ARMS, pool_grading
-from verigen_rl.eval.tts_evaluator import _classes, tts_evaluate
+from verigen_rl.eval.tts_evaluator import _classes, freeze_math_classes, tts_evaluate
 from verigen_rl.schemas import CandidateSolution, ProblemRecord
 from verigen_rl.training.codec import TooLong
 from verigen_rl.utils.seal import checksum, seal
@@ -23,8 +25,10 @@ from verigen_rl.verifiers import CodeVerdict
 
 if __package__:
     from .holdout_interface import with_interface
+    from .vllm_eval_worker import VLLMJudge
 else:
     from holdout_interface import with_interface
+    from vllm_eval_worker import VLLMJudge
 
 
 def fixture_inputs(test: list) -> tuple:
@@ -105,7 +109,9 @@ def read_holdout(path: Path, test: list) -> tuple:
     return keys, samples, process
 
 
-def grade_pool(root: Path, holdout: Path | None, *, workers: int = 1, reuse: Path | None = None) -> tuple:
+def grade_pool(
+    root: Path, holdout: Path | None, *, workers: int = 1, reuse: Path | None = None, frozen_verdicts: bool = False
+) -> tuple:
     """Freeze each outcome once, retaining timed-out slots for all five judges."""
     test = [ProblemRecord.model_validate_json(line) for line in (root / "data/test.jsonl").read_bytes().splitlines()]
     if holdout:
@@ -148,12 +154,22 @@ def grade_pool(root: Path, holdout: Path | None, *, workers: int = 1, reuse: Pat
         return {"candidate_id": c["candidate_id"], "verdict": verdict}
 
     out = root / "eval-all"
-    if reuse is not None:
-        _import_grades(reuse, out, jobs, public)
-    if workers > 1:
-        _pregrade(out, jobs, grade, workers)
+    if frozen_verdicts:
+        if reuse or holdout is None:
+            raise ValueError("read-only replay requires a sealed holdout and forbids cache imports")
+        grades = _sealed_verdicts(out, samples, len(process))
+    else:
+        if (out / "frozen.json").exists():
+            raise ValueError("sealed verdicts require read-only replay")
+        grades = _import_grades(reuse, out, jobs, public) if reuse is not None else None
+        if grades is None:
+            if workers > 1:
+                _pregrade(out, jobs, grade, workers)
+            grades = stream(out, "verdicts", jobs, grade, {})
+        else:
+            publish(out / "verdicts.jsonl", map(encoded, grades))
     candidates = []
-    for c, raw in zip(samples, stream(out, "verdicts", jobs, grade, {}), strict=True):
+    for c, raw in zip(samples, grades, strict=True):
         if raw["candidate_id"] != c.candidate_id:
             raise ValueError("misaligned grading result")
         verdict = CodeVerdict(raw["verdict"])
@@ -200,33 +216,73 @@ def grade_pool(root: Path, holdout: Path | None, *, workers: int = 1, reuse: Pat
                 "kind": p.dataset,
             }
         )
-    publish(out / "pool_grading.json", [encoded(pool_grading(rows))])
+    coverage = out / "pool_grading.json"
+    grading = pool_grading(rows)
+    if frozen_verdicts:
+        if json.loads(coverage.read_bytes()) != grading:
+            raise ValueError("changed frozen grading coverage")
+    else:
+        publish(coverage, [encoded(grading)])
     return rows, keys, pb
 
 
-def _import_grades(previous: Path, out: Path, jobs: list, public: dict) -> None:
-    """Carry over only identical non-MBPP+ inputs, never a verdict by row number alone."""
+def _sealed_verdicts(out: Path, samples: list, process_count: int) -> list:
+    """Hash the bytes we actually parse. Frozen replay has no cache or grading fallback."""
+    proof = json.loads((out / "frozen.json").read_bytes())
+    raw = (out / "verdicts.jsonl").read_bytes()
+    if (len(samples), process_count, sha256(raw).hexdigest()) != (16672, 3400, proof["verdicts"]):
+        raise ValueError("frozen verdict digest or population mismatch")
+    grades = list(map(json.loads, raw.splitlines()))
+    ids = [c.candidate_id for c in samples]
+    if (
+        (proof["rows"], proof["process"]) != (len(ids), process_count)
+        or len(set(ids)) != len(ids)
+        or [r["candidate_id"] for r in grades] != ids
+    ):
+        raise ValueError("incomplete or misaligned frozen verdicts")
+    return grades
+
+
+def _import_grades(previous: Path, out: Path, jobs: list, public: dict) -> list | None:
+    """MBPP+ reuse also requires a complete repaired pool with a sealed verdict stream."""
+    prior = previous.parent.parent
+    frozen = prior / "frozen.json"
+    sealed = None
+    if frozen.is_file():
+        proof = json.loads(frozen.read_bytes())
+        raw = (prior / "verdicts.jsonl").read_bytes()
+        if sha256(raw).hexdigest() != proof["verdicts"] or proof["rows"] != len(jobs):
+            raise ValueError("inconsistent previous verdict seal")
+        sealed = list(map(json.loads, raw.splitlines()))
+        if len(sealed) != len(jobs):
+            raise ValueError("incomplete previous verdicts")
     target = out / ".progress/verdicts"
     target.mkdir(parents=True, exist_ok=True)
     count = 0
     for i, job in enumerate(jobs):
         c = job["candidate"]
-        if public[c["problem_id"]].dataset == "MBPP+":
+        if sealed is None and public[c["problem_id"]].dataset == "MBPP+":
             continue
         name = f"{i:06}.json"
         path = previous / name
-        if not path.is_file():
+        if sealed is None and not path.is_file():
             continue
         entry = json.loads(path.read_bytes())
+        if sealed is not None and sealed[i] != entry["result"]:
+            raise ValueError("unsealed previous verification")
         checksum_value = entry.pop("sha256")
         if (digest(entry), entry["input"], entry["result"]["candidate_id"]) != (checksum_value, digest(job), c["candidate_id"]):
             raise ValueError("incompatible previous verification")
+        if sealed is not None:
+            count += 1
+            continue
         if not (target / name).exists():
             seal(target / name, entry | {"sha256": checksum_value})
         elif checksum(path) != checksum(target / name):
             raise ValueError("conflicting verification cache")
         count += 1
-    print("Reused verified non-MBPP+ grades", count, flush=True)
+    print("Reused verified grades", count, flush=True)
+    return sealed
 
 
 def _pregrade(out: Path, jobs: list, grade, workers: int) -> None:
@@ -301,7 +357,16 @@ def _infer(rows: list[dict], judge: Judge, keys: dict | None) -> list[tuple[dict
 
 
 def batch_stream(
-    directory: Path, name: str, rows: list[dict], judge: Judge, tokens: dict, *, batch_size: int = 32, keys: dict | None = None
+    directory: Path,
+    name: str,
+    rows: list[dict],
+    judge: Judge,
+    tokens: dict,
+    *,
+    batch_size: int = 32,
+    keys: dict | None = None,
+    accelerated: bool = False,
+    monitor=None,
 ) -> list[dict]:
     """Sort pending work by length, atomically seal each row, publish in frozen input order."""
     import torch
@@ -314,7 +379,7 @@ def batch_stream(
     for i, row in enumerate(rows):
         path = cache / f"{i:06}.json"
         if not path.exists():
-            pending.append((_token_budget(row, judge, keys is not None), i))
+            pending.append((1 if accelerated else _token_budget(row, judge, keys is not None), i))
             continue
         entry = json.loads(path.read_bytes())
         if entry.pop("sha256", None) != digest(entry) or entry["input"] != digest(row):
@@ -331,11 +396,13 @@ def batch_stream(
         try:
             replies = _infer([rows[i] for i in indices], judge, keys)
         except torch.OutOfMemoryError:
-            if count == 1:
+            if count == 1 or accelerated:
                 raise
             budget = width * (count // 2)
             print(directory.name, name, f"OOM at batch={count}, retrying with {count // 2}", flush=True)
         else:
+            if monitor:
+                monitor.check()
             if len(replies) != count:
                 raise ValueError("incomplete evaluation batch")
             for i, (result, counts) in zip(indices, replies, strict=True):
@@ -345,12 +412,12 @@ def batch_stream(
                 usage.update(counts)
             start += count
             speed = start / max(time.monotonic() - clock, 1e-6)
-            peak = torch.cuda.max_memory_reserved() if judge.cfg.device == "cuda" else 0
+            peak = max(monitor.peak if monitor else 0, torch.cuda.max_memory_reserved() if judge.cfg.device == "cuda" else 0)
             print(
                 directory.name,
                 name,
                 f"{len(results)}/{len(rows)} batch={count} budget={budget}",
-                f"rows_s={speed:.3f} peak_reserved={peak}",
+                f"rows_s={speed:.3f} peak_vram_bytes={peak}",
                 flush=True,
             )
             continue
@@ -377,43 +444,77 @@ def warm_votes(rows: list[dict], workers: int = 2) -> None:
 
 
 def evaluate(
-    root: Path, holdout: Path | None, model_path: Path | None, *, batch_size: int = 32, workers: int = 1, reuse: Path | None = None
-) -> None:
-    """Five sequential loads share the ordered candidate pool. Never load the solver separately."""
+    root: Path,
+    holdout: Path | None,
+    model_path: Path | None,
+    *,
+    batch_size: int = 32,
+    workers: int = 1,
+    reuse: Path | None = None,
+    frozen_verdicts: bool = False,
+    backend: str = "hf",
+    vllm_python: Path | None = None,
+    eager: bool = False,
+    monitor=None,
+    chunk_size: int = 512,
+) -> dict:
+    """Evaluate five policies sequentially. Replay immutable CPU results in a frozen run."""
     import torch
 
     if type(batch_size) is not int or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
-    rows, keys, pb = grade_pool(root, holdout, workers=workers, reuse=reuse)
+    if backend not in ("hf", "vllm") or (backend == "vllm" and not (vllm_python and model_path and monitor)):
+        raise ValueError("vLLM requires a local model, interpreter and memory monitor")
+    rows, keys, pb = grade_pool(root, holdout, workers=workers, reuse=reuse, frozen_verdicts=frozen_verdicts)
+    folder = root / "eval-all"
     if model_path is not None:
         original = torch.cuda.get_per_process_memory_fraction()
         total = torch.cuda.get_device_properties(0).total_memory
         torch.cuda.set_per_process_memory_fraction(min(original, 18_900_000_000 / total))
-    # SymPy starts isolated subprocesses. Overlap that CPU-only work with the first model.
-    background = ThreadPoolExecutor(max_workers=1)
-    ready = background.submit(warm_votes, rows) if model_path is not None else None
+    runtime = {}
     try:
+        expected = json.loads((folder / "frozen.json").read_bytes())["math_classes"] if frozen_verdicts else None
+        table = freeze_math_classes(folder / "math_classes.json", rows, workers=workers, expected=expected) if rows else None
         for i, arm in enumerate(ARMS):
-            out = root / "eval-all" / arm
+            out = folder / arm
             out.mkdir(exist_ok=True, parents=True)
             print("Evaluating", arm, flush=True)
             train = root / f"arm{i}"
-            judge = Judge(train, model_path=model_path)
+            fast = backend == "vllm" and i != 1
+            size = chunk_size if fast else 64 if i == 1 and model_path else batch_size
+            if monitor:
+                monitor.check()
             tokens = {"prompt_tokens": 0, "completion_tokens": 0}
-            pred = batch_stream(out, "predictions", rows, judge, tokens, batch_size=batch_size)
-            batch_stream(out, "process", pb, judge, tokens, batch_size=batch_size)
-            first = [r for r in pred[::16] if r["label"] is not None]
-            batch_stream(out, "audits", first, judge, tokens, keys=keys, batch_size=batch_size)
-            del judge
+            context = (
+                VLLMJudge(
+                    train,
+                    model_path=model_path,
+                    python=vllm_python,
+                    scratch=root / ".state",
+                    on_peak=monitor.reserve,
+                    external_peak=lambda: monitor.smi,
+                    eager=eager,
+                )
+                if fast
+                else nullcontext(Judge(train, model_path=model_path))
+            )
+            with context as judge:
+                kw = {"batch_size": size, "accelerated": fast, "monitor": monitor}
+                pred = batch_stream(out, "predictions", rows, judge, tokens, **kw)
+                batch_stream(out, "process", pb, judge, tokens, **kw)
+                first = [r for r in pred[::16] if r["label"] is not None]
+                batch_stream(out, "audits", first, judge, tokens, keys=keys, **kw)
+                runtime[arm] = (judge.runtime if fast else {"backend": "hf", "adapter": "default" if i else "base"}) | {
+                    "batch_size": size
+                }
+            del judge, context
             gc.collect()
             if model_path is not None:
                 torch.cuda.empty_cache()
-            if i == 0 and ready is not None:
-                ready.result()
-            publish(out / "curves.jsonl", map(encoded, tts_evaluate(pred)))
+            publish(out / "curves.jsonl", map(encoded, tts_evaluate(pred, math_classes=table)))
             publish(out / "dynamics.jsonl", (train / "train.jsonl").read_text().splitlines() if i >= 3 else [])
             publish(out / "usage.json", [encoded(tokens)])
+        return runtime
     finally:
-        background.shutdown(wait=False, cancel_futures=True)
         if model_path is not None:
             torch.cuda.set_per_process_memory_fraction(original)

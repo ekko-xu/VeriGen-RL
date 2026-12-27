@@ -1,4 +1,5 @@
 """Judgment metrics, including abstentions and integer-weight bootstrap replicates."""
+
 from collections.abc import Sequence
 from numbers import Real
 
@@ -16,8 +17,10 @@ def _inputs(labels: Sequence, probs: Sequence, hard: Sequence) -> tuple[np.ndarr
         raise ValueError("a hard negative must be negative; invalid probabilities use None")
     return y.astype(bool), np.asarray(probs, dtype=float), h.astype(bool)
 
+
 def _ratio(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.divide(x, y, out=np.full(y.shape, np.nan), where=y > 0)
+
 
 def _adaptive(counts: np.ndarray, residual: np.ndarray) -> np.ndarray:
     """Split into 15 equal-frequency bins (extras first), sharing ties proportionally."""
@@ -31,6 +34,7 @@ def _adaptive(counts: np.ndarray, residual: np.ndarray) -> np.ndarray:
     fraction = np.divide(tail, size, out=np.zeros_like(cuts), where=size > 0)
     sums = residual.cumsum(1).ravel()[index] - fraction * residual.ravel()[index]
     return _ratio(abs(np.diff(sums, axis=1, prepend=0)).sum(1), n[:, 0])
+
 
 def _scores(y: np.ndarray, p: np.ndarray, h: np.ndarray, w: np.ndarray, common: np.ndarray) -> dict:
     """Only probability metrics restrict to the two arms' common valid support."""
@@ -59,6 +63,7 @@ def _scores(y: np.ndarray, p: np.ndarray, h: np.ndarray, w: np.ndarray, common: 
     scores.update(auroc=_ratio(wins, yes.sum(1) * no.sum(1)), brier=_ratio(sq, support))
     scores.update(ece=_ratio(gap, support), ece_adaptive=_adaptive(counts, residual))
     return scores
+
 
 def metrics(labels: Sequence, probs: Sequence, hard: Sequence) -> dict[str, float | None]:
     """None is a format failure, counted as incorrect and never as a pass."""

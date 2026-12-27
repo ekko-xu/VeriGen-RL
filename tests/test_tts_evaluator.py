@@ -1,8 +1,12 @@
 """Selection fixtures have independent scores, answers and outcomes."""
 
+import json
+
 import pytest
 
-from verigen_rl.eval.tts_evaluator import KS, tts_evaluate
+from verigen_rl.data._ledger import digest
+from verigen_rl.eval.tts_evaluator import KS, freeze_math_classes, tts_evaluate
+from verigen_rl.utils.seal import checksum
 
 
 def pool(domain="math"):
@@ -116,3 +120,57 @@ def test_corrupt_pool_rejected(patch):
     rows[-1].update(patch)
     with pytest.raises(ValueError):
         tts_evaluate(rows)
+
+
+def test_sealed_votes_are_label_blind_replayed_without_sympy(tmp_path, monkeypatch):
+    rows = pool() + pool("code")
+    rows[0]["solution"], rows[1]["solution"] = "50%", "0.5"
+    path = tmp_path / "math_classes.json"
+    inputs = [{k: v for k, v in r.items() if k not in {"p", "label"}} for r in rows]
+    table = freeze_math_classes(path, inputs, workers=2)
+    sha, stamp = checksum(path), path.stat().st_mtime_ns
+    assert json.loads(path.read_bytes()) == table
+    assert table["algorithm"] and set(table["groups"]) == {"math"} and table["groups"]["math"][:2] == [0, 0]
+    expected = tts_evaluate(rows)
+    monkeypatch.setattr("verigen_rl.eval.tts_evaluator._classes", lambda *_: pytest.fail("unexpected SymPy replay"))
+    for pin in (None, sha):
+        assert freeze_math_classes(path, rows, workers=4, expected=pin) == table
+        assert tts_evaluate(rows, math_classes=table) == expected
+        assert path.stat().st_mtime_ns == stamp
+    flipped = tts_evaluate([r | {"label": 1} for r in rows], math_classes=table)
+    assert [r["selected"] for r in expected] == [r["selected"] for r in flipped]
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="changed math classes"):
+        freeze_math_classes(path, inputs, expected=sha)
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        freeze_math_classes(path, inputs, expected=sha)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("field", ["input_sha256", "algorithm", "groups_sha256", "solution", "candidate_id", "order", "extra"])
+def test_sealed_votes_reject_drift(tmp_path, field):
+    rows = pool()
+    table = freeze_math_classes(tmp_path / "math_classes.json", rows)
+    if field == "order":
+        rows[:2] = rows[1::-1]
+    elif field == "extra":
+        table["groups"]["unrelated"] = list(range(16))
+    elif field in table:
+        table[field] = "changed"
+    else:
+        rows[0][field] = "changed"
+    with pytest.raises(ValueError, match="math"):
+        tts_evaluate(rows, math_classes=table)
+
+
+@pytest.mark.parametrize("bad", [[0] * 15, [True] * 16, [1] * 16, [-1] * 16, [0, 0] + [1] * 14])
+def test_reject_invalid_representatives_even_with_matching_checksums(tmp_path, bad):
+    rows = pool()
+    path = tmp_path / "math_classes.json"
+    table = freeze_math_classes(path, rows)
+    table["groups"]["math"] = bad
+    table["groups_sha256"] = digest(table["groups"])
+    path.write_text(json.dumps(table))
+    with pytest.raises(ValueError, match="representative"):
+        freeze_math_classes(path, rows, expected=checksum(path))

@@ -86,6 +86,7 @@ def test_complete_smoke_contract(complete):
         ("eval-all/rlvr_calib/predictions.jsonl", "bytes"),
         ("eval-all/orm/audits.jsonl", "bytes"),
         ("eval-all/pool_grading.json", "bytes"),
+        ("eval-all/math_classes.json", "bytes"),
         ("eval-all/verdicts.jsonl", "bytes"),
         ("arm1/best.safetensors", "bytes"),
         ("data/split_audit.json", "bytes"),
@@ -185,3 +186,15 @@ def test_changed_parent_configuration_blocks_before_request(complete, tmp_path, 
     with pytest.raises(ValueError, match="changed configuration"):
         job.stage(stage)
     assert not (root / ".state" / f"{stage}.json").exists()
+
+
+def test_runtime_provenance_is_sealed_with_all_five_arms(complete):
+    record = verify(complete, "eval-all", "synthetic_smoke")
+    path = complete / "eval-all/runtime.json"
+    runtime = json.loads(path.read_bytes())
+    assert record["files"]["eval-all/runtime.json"] == checksum(path)
+    assert runtime["backend"] == record["backend"]
+    assert runtime["backend"]["backend"] == "hf"
+    assert runtime["mode"] == "synthetic_smoke"
+    assert set(runtime["arms"]) == set(ARMS)
+    assert record["attempts_sha256"] == checksum(complete / ".state/eval-all-attempts.jsonl")

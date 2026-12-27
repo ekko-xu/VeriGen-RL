@@ -1,6 +1,8 @@
 """Build exact assistant boundaries and share the same action space in rollout and replay."""
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from transformers import AutoTokenizer
@@ -9,6 +11,11 @@ from .config import TrainConfig
 
 ROOT = "<verification>"
 STOP = "</confidence>"
+
+
+def _tiny_spec() -> dict:
+    """Read the fixed tiny vocabulary and model dimensions only for synthetic CPU runs."""
+    return json.loads(Path(__file__).with_name("tiny.json").read_bytes())
 
 
 class TooLong(ValueError):
@@ -28,22 +35,7 @@ class Codec:
             self.pad = self.hf.pad_token_id if self.hf.pad_token_id is not None else self.eos
             return
         self.eos, self.pad = 1, 0
-        slots = [
-            [s] if isinstance(s, str) else s
-            for s in (
-                "<critique>",
-                ["Check ", "Inspect ", "Compare "],
-                ["the sign ", "the limit ", "the count "],
-                ["before rounding.", "after subtraction.", "at the boundary."],
-                "</critique>",
-                "<verdict>",
-                ["PASS", "FAIL"],
-                "</verdict>",
-                "<confidence>",
-                ["0.1", "0.3", "0.7", "0.9"],
-                STOP,
-            )
-        ]
+        slots = _tiny_spec()["grammar"] + [[STOP]]
         pieces = [ROOT, *(s for group in slots for s in group)]
         self.vocab = ["", "", "�", "\n", *map(chr, range(32, 127)), *pieces]
         self.ids = {s: i for i, s in enumerate(self.vocab)}

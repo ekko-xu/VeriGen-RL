@@ -1,4 +1,5 @@
 """Build paired, problem-level comparisons exclusively from sealed five-arm predictions."""
+
 import json
 from pathlib import Path
 
@@ -9,13 +10,15 @@ from verigen_rl.stats.bootstrap import mcnemar_exact, paired_means, paired_metri
 from verigen_rl.stats.metrics import metrics
 from verigen_rl.utils.seal import verify
 
-from .tts_evaluator import KS, tts_evaluate
+from .tts_evaluator import KS, freeze_math_classes, tts_evaluate
 
 ARMS = ("base", "orm", "sft", "rlvr_bin", "rlvr_calib")
 SMOKE = "[SMOKE ONLY - NOT REAL BENCHMARK]"
 
+
 def pool_grading(rows: list[dict]) -> dict:
     """Count each frozen slot once, before any arm-specific filtering."""
+
     def counts(group: list) -> dict:
         n = sum(r["verdict"] == "TIMEOUT" for r in group)
         return {"total_count": len(group), "timeout_count": n, "graded_count": len(group) - n}
@@ -25,18 +28,23 @@ def pool_grading(rows: list[dict]) -> dict:
         report[key] = {v: counts([r for r in rows if r[field] == v]) for v in sorted({r[field] for r in rows})}
     return report
 
+
 def _cols(rows: list, *keys: str) -> list:
     return [[r[k] for r in rows] for k in keys]
 
+
 def _clusters(rows: list) -> tuple:
     return [r["problem_id"] for r in rows], [(r["domain"], r["kind"]) for r in rows]
+
 
 def _exact(a: list, b: list) -> dict:
     gains, losses = (sum(x - y == d for x, y in zip(b, a, strict=True)) for d in (1, -1))
     return {"n": len(a), "gains": gains, "losses": losses, "p": mcnemar_exact(gains, losses) if a else None}
 
+
 def _outcomes(rows: list, key: str = "p") -> list:
     return [r[key] is not None and (r[key] >= 0.5) == r["label"] for r in rows]
+
 
 def _curve(rows: list, orm: list) -> dict:
     """Compare identical draw prefixes, never a continuous expectation in a binary test."""
@@ -46,8 +54,7 @@ def _curve(rows: list, orm: list) -> dict:
         ref = {r["problem_id"]: r["bon"] for r in orm if r["k"] == k}
         cell = result[k] = {"fallback": sum(r["fallback"] for r in pool)}
         for key in ("bon", "weighted", "majority", "top2"):
-            sub = [r for r in pool if r[key] is not None]
-            if sub:
+            if sub := [r for r in pool if r[key] is not None]:
                 expected, first, selected = _cols(sub, "pass1", "first", key)
                 other = [ref[r["problem_id"]] for r in sub]
                 clusters = _clusters(sub)
@@ -56,6 +63,7 @@ def _curve(rows: list, orm: list) -> dict:
                 comparison.update(vs_first=_exact(first, selected), vs_orm=paired_means(*clusters, other, selected))
                 comparison["exact_orm"] = _exact(other, selected)
     return result
+
 
 def _audits(rows: list) -> dict:
     stress = paired_metrics(*_clusters(rows), *_cols(rows, "label", "hard", "p", "stress_p")) if rows else {}
@@ -72,13 +80,31 @@ def _audits(rows: list) -> dict:
                 result[k].update(rate=paired_means(*pair, [0] * len(z), z), shift=paired_means(*pair, p, flip))
     return result
 
+
 def _load(root: Path, mode: str) -> dict:
     receipt = verify(root, "eval-all", mode)
     arms, ids = {}, None
+    classes = "eval-all/math_classes.json"
+    if classes not in receipt["files"]:
+        raise ValueError("unsealed math classes")
+    runtime = json.loads((root / "eval-all/runtime.json").read_bytes())
+    if "eval-all/runtime.json" not in receipt["files"] or (runtime["backend"], runtime["mode"]) != (receipt["backend"], mode):
+        raise ValueError("unsealed inference backend")
+    attempts = ".state/eval-all-attempts.jsonl"
+    if receipt["files"].get(attempts) != receipt["attempts_sha256"]:
+        raise ValueError("unsealed evaluation attempts")
+    history = list(map(json.loads, (root / attempts).read_bytes().splitlines()))
+    peak = max(r["peak_vram_bytes"] for r in history)
+    if peak >= 20_000_000_000 or peak != receipt["peak_vram_bytes"] or history[-1]["status"] != "complete":
+        raise ValueError("invalid evaluation peak")
+    if sum(r["wall_seconds"] for r in history) != receipt["wall_seconds"] or any(
+        r["backend"] != runtime["backend"] for r in history
+    ):
+        raise ValueError("inconsistent evaluation attempts")
     if mode == "benchmark":
         from verigen_rl.training.data import load_data
 
-        fingerprint = load_data(root / "data").fingerprint
+        fingerprint = load_data(root / "data", frozen="eval-all/frozen.json" in receipt["files"]).fingerprint
         if not receipt.get("model_sha256"):
             raise ValueError("missing preflight snapshot")
     for i, name in enumerate(ARMS):
@@ -98,7 +124,9 @@ def _load(root: Path, mode: str) -> dict:
             arm[key] = [json.loads(line) for line in (root / file).read_bytes().splitlines()]
         pred = arm["predictions"]
         signature = _cols(pred, "problem_id", "candidate_id", "verdict", "label", "hard", "prompt", "solution", "domain", "kind")
-        if (ids is not None and signature != ids) or arm["curves"] != tts_evaluate(pred):
+        if i == 0:
+            table = freeze_math_classes(root / classes, pred, expected=receipt["files"][classes])
+        if (ids is not None and signature != ids) or arm["curves"] != tts_evaluate(pred, math_classes=table):
             raise ValueError("mismatched pools or TTS")
         ids = signature
         fields = ("problem_id", "candidate_id", "label", "p", "hard", "domain", "kind")
@@ -109,12 +137,15 @@ def _load(root: Path, mode: str) -> dict:
         raise ValueError("missing or inconsistent grading coverage")
     return arms
 
+
 def _fmt(v: float | None) -> str:
     return "N/A" if v is None else f"{v:.4g}"
+
 
 def _interval(d: dict, key: str = "delta") -> str:
     bounds = d.get("delta_ci" if key == "delta" else "ci")
     return _fmt(d.get(key)) + (" [" + ", ".join(map(_fmt, bounds)) + "]" if bounds else " [N/A]")
+
 
 def build_report(root: Path, out: Path) -> dict:
     """Enforce provenance before rendering. Recompute statistics from the per-question files."""

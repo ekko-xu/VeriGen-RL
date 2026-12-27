@@ -1,4 +1,5 @@
 """Online sampling and causal replay. Cache selected probabilities, never full score histories."""
+
 import torch
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
@@ -17,6 +18,7 @@ def _restrict(logits: Tensor, support: list[list[int]]) -> Tensor:
     for i, ids in enumerate(support):
         blocked[i, ids] = False
     return logits.masked_fill(blocked, float("-inf"))
+
 
 @torch.no_grad()
 def hf_batched(model: nn.Module, codec: Codec, prompt: list[int], cfg: TrainConfig, seed: int) -> list[list[int]]:
@@ -40,6 +42,7 @@ def hf_batched(model: nn.Module, codec: Codec, prompt: list[int], cfg: TrainConf
         if len(done) == cfg.group_size:
             break
     return result
+
 
 def rollout(
     model: nn.Module, optimizer: torch.optim.Optimizer, codec: Codec, prompt: list[int], cfg: TrainConfig, seed: int
@@ -67,6 +70,7 @@ def rollout(
             text += "</verification>"
         reports.append(ROOT + text)
     return ids, reports
+
 
 def replay(
     model: nn.Module, codec: Codec, prompt: list[int], responses: list[list[int]], cfg: TrainConfig, *, entropy: bool = False

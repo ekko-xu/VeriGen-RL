@@ -1,4 +1,5 @@
 """Paired stratified resampling of intact problem clusters and exact binary tests."""
+
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from hashlib import sha256
@@ -20,6 +21,7 @@ def mcnemar_exact(b: int, c: int) -> float:
         tail += term
     return min(1.0, 2 * tail / (1 << n))
 
+
 def _summary(samples: np.ndarray) -> dict:
     base, estimate = samples.T
     delta = estimate - base
@@ -29,6 +31,7 @@ def _summary(samples: np.ndarray) -> dict:
         result[ci] = np.quantile(values[1:], [0.025, 0.975]).tolist() if np.isfinite(values).all() else None
     result["undefined"] = int(np.isnan(delta[1:]).sum())
     return result
+
 
 def _paired(ids: Sequence, strata: Sequence, compute: Callable, seed: int, n_boot: int) -> dict:
     """Use one RNG per stratum so the same clusters recur across metrics and block sizes."""
@@ -63,6 +66,7 @@ def _paired(ids: Sequence, strata: Sequence, compute: Callable, seed: int, n_boo
     meta = {"n_boot": n_boot, "seed": seed, "clusters": len(keys), "index_sha256": fingerprint.hexdigest()}
     return {k: _summary(np.concatenate(v)) | meta for k, v in results.items()}
 
+
 def paired_means(
     problem_ids: Sequence, strata: Sequence, base: Sequence, treatment: Sequence, *, seed: int = 0, n_boot: int = 20_000
 ) -> dict:
@@ -74,11 +78,20 @@ def paired_means(
     def means(w: np.ndarray) -> tuple[dict, dict]:
         a, b = (w @ pair / w.sum(1, keepdims=True)).T
         return {"mean": a}, {"mean": b}
+
     return _paired(problem_ids, strata, means, seed, n_boot)["mean"]
 
+
 def paired_metrics(
-    problem_ids: Sequence, strata: Sequence, labels: Sequence, hard: Sequence,
-    baseline_probs: Sequence, treatment_probs: Sequence, *, seed: int = 0, n_boot: int = 20_000,
+    problem_ids: Sequence,
+    strata: Sequence,
+    labels: Sequence,
+    hard: Sequence,
+    baseline_probs: Sequence,
+    treatment_probs: Sequence,
+    *,
+    seed: int = 0,
+    n_boot: int = 20_000,
 ) -> dict:
     """Recompute nonlinear metrics per replicate. Never drop a degenerate replicate."""
     if len(labels) != len(problem_ids):
@@ -89,4 +102,5 @@ def paired_metrics(
 
     def scores(w: np.ndarray) -> tuple[dict, dict]:
         return _scores(y, p, h, w, common), _scores(y, q, h, w, common)
+
     return _paired(problem_ids, strata, scores, seed, n_boot)

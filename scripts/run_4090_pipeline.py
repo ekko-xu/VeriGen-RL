@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 from verigen_rl.data import PoolItem, build_candidate_pool, build_dataset, distill_sft
-from verigen_rl.data._ledger import digest
+from verigen_rl.data._ledger import digest, encoded, publish
 from verigen_rl.data.dataset_builder import _standard
 from verigen_rl.data.fixture import FixtureGenerator, FixtureTeacher, fixture_bundle
 from verigen_rl.eval.report_builder import ARMS, build_report
@@ -23,12 +23,16 @@ from verigen_rl.utils.seal import DEPS, checksum, seal, verify
 
 if __package__:
     from . import preflight_4090
-    from .evaluate_pool import evaluate, warm_votes
+    from .eval_runtime import Attempts
+    from .evaluate_pool import evaluate
     from .provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
+    from .vllm_eval_worker import backend_config
 else:
     import preflight_4090
-    from evaluate_pool import evaluate, warm_votes
+    from eval_runtime import Attempts
+    from evaluate_pool import evaluate
     from provider_config import check_providers, concurrency, load_yaml, pooled, provider, validate
+    from vllm_eval_worker import backend_config
 
 ROOT = Path(__file__).resolve().parents[1]
 PREP = ("prepare-data", "sample-pool", "distill-sft")
@@ -49,11 +53,16 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--smoke", action="store_true", help="Only local fixture and tiny Qwen3")
     parser.add_argument("--shared", action="store_true")
     parser.add_argument("--batch-size", default=32, type=int)
+    parser.add_argument("--backend", choices=("hf", "vllm"), default="hf")
+    parser.add_argument("--vllm-python", type=Path)
+    parser.add_argument("--vllm-eager", action="store_true")
     sub = parser.add_subparsers(dest="cmd")
     for name in (*PREP, "eval-all", "build-report"):
         sub.add_parser(name)
     sub.add_parser("train-arm").add_argument("--arm", choices=ARMS[1:], required=True)
     args = parser.parse_args(argv)
+    if args.backend == "vllm" and (args.cmd != "eval-all" or args.smoke or not args.vllm_python):
+        parser.error("vLLM needs a benchmark eval-all and --vllm-python")
     if args.check_providers:
         if not args.providers or args.cmd or args.smoke or args.fetch:
             parser.error("--check-providers requires --providers and no execution stage")
@@ -80,7 +89,7 @@ class Pipeline:
                 if f.suffix in {".py", ".json"}
             }
         )
-        self.hardware = None
+        self.hardware = self.attempts = None
         self.bundle = None
         if args.smoke:
             if args.fetch or args.providers or args.model_path or args.holdout:
@@ -113,7 +122,12 @@ class Pipeline:
                 raise ValueError("hardware profile mismatch")
             spec["train"] = cfg.model_dump()
         if stage == "eval-all":
+            import torch
+            import transformers
+
             spec["batch_size"] = a.batch_size
+            config = backend_config(a.vllm_python, a.vllm_eager) if a.backend == "vllm" else {"backend": "hf"}
+            spec["backend"] = config | {"parent_torch": str(torch.__version__), "transformers": transformers.__version__}
         if stage == "eval-all" and not a.smoke:
             if not a.holdout:
                 raise ValueError("--holdout required")
@@ -186,11 +200,6 @@ class Pipeline:
                 files.append(tag)
             return files
         if stage == "build-report":
-            if not a.smoke:
-                # The standalone CPU report process has an independent equivalence cache.
-                rows = self.root / "eval-all" / ARMS[0] / "predictions.jsonl"
-                with rows.open() as source:
-                    warm_votes([json.loads(line) for line in source], workers=4)
             build_report(self.root, out)
         else:
             if not a.smoke and not self.hardware:
@@ -212,7 +221,34 @@ class Pipeline:
                     ):
                         raise ValueError("snapshot differs from parent arm")
             if stage == "eval-all":
-                evaluate(self.root, a.holdout, a.model_path, batch_size=a.batch_size)
+                monitor = self.attempts.monitor
+                if self.hardware:
+                    monitor.device = "GPU-" + self.hardware["gpu_uuid"].removeprefix("GPU-")
+                with monitor:
+                    arms = evaluate(
+                        self.root,
+                        a.holdout,
+                        a.model_path,
+                        batch_size=a.batch_size,
+                        frozen_verdicts="frozen" in spec,
+                        backend=a.backend,
+                        vllm_python=a.vllm_python,
+                        eager=a.vllm_eager,
+                        monitor=monitor,
+                    )
+                runtime = {"backend": spec["backend"], "arms": arms, "mode": self.mode, **monitor.metrics()}
+                publish(out / "runtime.json", [encoded(runtime)])
+                if "frozen" in spec:
+                    proof = json.loads((out / "frozen.json").read_bytes())
+                    if any(
+                        checksum(out / name) != proof[key]
+                        for name, key in (
+                            ("verdicts.jsonl", "verdicts"),
+                            ("math_classes.json", "math_classes"),
+                            ("pool_grading.json", "pool_grading"),
+                        )
+                    ):
+                        raise ValueError("changed frozen CPU evidence")
             else:
                 from verigen_rl.training.engine import run
 
@@ -263,7 +299,10 @@ class Pipeline:
                 print(stage, f"{time.monotonic() - start:.0f}s", flush=True)
 
         Thread(target=heartbeat, daemon=True).start()
+        self.attempts = None
         try:
+            if stage == "eval-all":
+                self.attempts = Attempts(self.root, spec["backend"], self.hardware, identity["started_at"], start)
             files = self.dispatch(stage, spec)
             if self.config(stage) != spec:
                 raise ValueError("inputs changed during stage")
@@ -275,21 +314,24 @@ class Pipeline:
 
                 peak = torch.cuda.max_memory_reserved()
                 identity["model_sha256"] = self.hardware["model_sha256"]
+                if self.attempts:
+                    self.attempts.monitor.reserve(peak)
                 if peak >= preflight_4090.LIMIT:
                     raise RuntimeError("20 GB safety margin exceeded")
-            seal(
-                receipt,
-                identity
-                | {
-                    "files": hashes,
-                    "data_sha256": digest(hashes),
-                    "exit_status": 0,
-                    "wall_seconds": time.monotonic() - start,
-                    "peak_vram_bytes": peak,
-                },
-            )
+            accounting = {"wall_seconds": time.monotonic() - start, "peak_vram_bytes": peak}
+            if self.attempts:
+                accounting = self.attempts.snapshot("complete")
+                identity.update(backend=spec["backend"], attempts_sha256=checksum(self.attempts.path))
+                hashes[".state/eval-all-attempts.jsonl"] = identity["attempts_sha256"]
+                if accounting["peak_vram_bytes"] >= preflight_4090.LIMIT:
+                    raise RuntimeError("20 GB safety margin exceeded")
+            seal(receipt, identity | {"files": hashes, "data_sha256": digest(hashes), "exit_status": 0, **accounting})
             print("Sealed", stage, flush=True)
         except BaseException as exc:
+            if self.attempts:
+                monitored = self.attempts.monitor
+                status = "unverified" if monitored.error or (monitored.device and not monitored.smi) else "failed"
+                identity.update(self.attempts.snapshot(status))
             seal(
                 run_state / f"{stage}-{time.time_ns()}.failed.json",
                 identity | {"exit_status": 1, "error": type(exc).__name__, "wall_seconds": time.monotonic() - start},

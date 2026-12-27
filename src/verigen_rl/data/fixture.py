@@ -2,8 +2,6 @@
 
 import asyncio
 import json
-import operator
-import re
 from pathlib import Path
 
 from verigen_rl.schemas import ProblemRecord
@@ -11,38 +9,18 @@ from verigen_rl.schemas import ProblemRecord
 from .dataset_builder import AnswerKey, DatasetBundle
 from .generators import Generation
 
-# Ordered fixtures: eight training and two validation items per domain.
-_TABLES = json.loads(Path(__file__).with_suffix(".json").read_bytes())
-_MATH, _CODE, _EXPRESSIONS, _HOLDOUT = (_TABLES[k] for k in ("_MATH", "_CODE", "_EXPRESSIONS", "_HOLDOUT"))
+_ROWS = json.loads(Path(__file__).with_suffix(".json").read_bytes())
+_CASES = {r["problem"]["prompt"]: (r["responses"], r["critiques"]) for r in _ROWS if "responses" in r}
 
 
 def fixture_bundle() -> DatasetBundle:
     """Create 16 train, 4 validation and 4 held-out prompts, two domains per split."""
-    math_gold = (84, 65, 55, 88, 35, 69, 84, 43, 79, 90)
-    vectors = ((5, 3), (True, False), (5, 0), (1, 1), (2, -2), (5, 3), (1, -1), (25, 9), (True, True), (5, 21))
-    examples = []
-    for question, gold, name, (base, plus) in zip(_MATH, math_gold, _CODE, vectors, strict=True):
-        examples.append(("math", question, AnswerKey(answer=str(gold))))
-        key = AnswerKey(entry_point=name, base_tests=(f"assert {name}(5) == {base}",), plus_tests=(f"assert {name}(-3) == {plus}",))
-        examples.append(("code", f"Implement {name}(x) for integer x. {_CODE[name]}", key))
-    examples.extend((d, q, None) for d, q in _HOLDOUT)
-    records, keys = [], {}
-    for i, (domain, prompt, key) in enumerate(examples):
-        pid = f"toy-{domain}-{i:02}"
-        split = "test" if key is None else ("train" if i < 16 else "validation")
-        source = {"dataset": f"synthetic-{domain}", "revision": "fixture-v1"}
-        records.append(ProblemRecord(problem_id=pid, family_id=pid, domain=domain, prompt=prompt, split=split, **source))
-        if key:
-            keys[pid] = key
-    return DatasetBundle(tuple(records[:16]), tuple(records[16:20]), tuple(records[20:]), keys)
-
-
-def _arithmetic(question: str) -> tuple[str, int]:
-    match = re.search(r"(\d+) ([+*-]) (\d+)", question)
-    if not match:
-        raise ValueError("unknown synthetic arithmetic prompt")
-    operation = {"+": operator.add, "-": operator.sub, "*": operator.mul}[match[2]]
-    return match[0], operation(int(match[1]), int(match[3]))
+    records = tuple(ProblemRecord(**r["problem"]) for r in _ROWS)
+    keys = {}
+    for row in _ROWS:
+        if key := row.get("key"):
+            keys[row["problem"]["problem_id"]] = AnswerKey(**{k: tuple(v) if isinstance(v, list) else v for k, v in key.items()})
+    return DatasetBundle(records[:16], records[16:20], records[20:], keys)
 
 
 def _reply(prompt: str, response: str) -> Generation:
@@ -64,25 +42,8 @@ class FixtureGenerator:
         """Leave one easy negative and at least one hard negative per five samples."""
         self.calls += 1
         await asyncio.sleep(0)
-        question = prompt.splitlines()[0]
-        slot = seed % 5
-        if question in _MATH:
-            expression, value = _arithmetic(question)
-            value += int(slot != 0)
-            if slot == 4:
-                return _reply(prompt, str(value))
-            lead = ("Use", "Use", "Set", "Put")[slot]
-            text = (
-                f"Step 1: {expression:<7} = {value}\n"
-                f"Step 2: {lead} this result as the requested integer in the final box.\n"
-                f"\\boxed{{{value}}}"
-            )
-        else:
-            name = question.split("(")[0].removeprefix("Implement ")
-            good, broken = _EXPRESSIONS[name]
-            body = (good, f"({good})", f"(({good}))", broken, "None")[slot]
-            text = f"def {name}(x):\n    return {body}"
-        return _reply(prompt, text)
+        responses, _ = _CASES[prompt.splitlines()[0]]
+        return _reply(prompt, responses[seed % 5])
 
 
 class FixtureTeacher(FixtureGenerator):
@@ -97,22 +58,13 @@ class FixtureTeacher(FixtureGenerator):
         request = json.loads(prompt.splitlines()[-1])
         if request.keys() != {"problem", "solution"}:
             raise ValueError("teacher input must contain only the public question and solution")
-        question, solution = request["problem"], request["solution"]
-        if question in _MATH:
-            _, number = _arithmetic(question)
-            valid = solution.endswith(f"\\boxed{{{number}}}")
-            reason = _MATH[question] + (
-                " The calculation matches that operation." if valid else " Recomputing the operation gives a different result."
-            )
+        responses, critiques = _CASES[request["problem"]]
+        solution = request["solution"]
+        if responses[0].startswith("def "):
+            valid = solution.partition("return ")[2] in {s.partition("return ")[2] for s in responses[:3]}
         else:
-            name = question.split("(")[0].removeprefix("Implement ")
-            good = _EXPRESSIONS[name][0]
-            valid = solution.partition("return ")[2] in (good, f"({good})", f"(({good}))")
-            reason = _CODE[name] + (
-                " The return expression respects this rule on both sides of zero."
-                if valid
-                else " The return expression fails this rule for a negative input."
-            )
+            valid = solution.endswith(responses[0].splitlines()[-1])
+        reason = critiques["PASS" if valid else "FAIL"]
         case = seed % 11
         if case == 0:
             return _reply(prompt, "<verdict>PASS</verdict>")
@@ -123,7 +75,5 @@ class FixtureTeacher(FixtureGenerator):
         elif case == 3:
             reason = "This solution uses a sound approach and gives a clear explanation throughout."
         verdict, p = ("PASS", "0.90") if valid else ("FAIL", "0.10")
-        return _reply(
-            prompt,
-            f"<verification><critique>{reason}</critique><verdict>{verdict}</verdict><confidence>{p}</confidence></verification>",
-        )
+        xml = f"<verification><critique>{reason}</critique><verdict>{verdict}</verdict><confidence>{p}</confidence></verification>"
+        return _reply(prompt, xml)

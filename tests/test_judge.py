@@ -225,7 +225,8 @@ def test_batched_revisions_always_restore_unadapted_solver(exports, arm):
 
 
 @torch.inference_mode()
-def test_independent_eos_and_split_xml_stop_across_decode_blocks(exports):
+@pytest.mark.parametrize("ending", ["dence>", "dence></"])
+def test_independent_eos_and_split_xml_stop_across_decode_blocks(exports, ending):
     """Use real tiny-Qwen greedy outputs with a test vocabulary whose closing tag straddles a block."""
     judge = Judge(exports / "arm0")
     judge.cfg = TrainConfig.model_validate(judge.cfg.model_dump() | {"max_new_tokens": 34})
@@ -240,10 +241,83 @@ def test_independent_eos_and_split_xml_stop_across_decode_blocks(exports):
     judge.codec.eos = raw[0][0]
     judge.codec.vocab = [f"t{i}" for i in range(256)]
     judge.codec.vocab[raw[1][15]] = "</confi"
-    judge.codec.vocab[raw[1][16]] = "dence>"
+    judge.codec.vocab[raw[1][16]] = ending
     x = torch.tensor([[0, *prompts[0]], prompts[1], [0, 0, 0, *prompts[2]]])
     sizes = []
     with judge.model.register_forward_pre_hook(lambda _, args, kw: sizes.append(len(kw["input_ids"])), with_kwargs=True):
         results = judge._decode(judge.model, x, x.ne(0), [], True)
     assert sizes == [3] * 16 + [2] * 16 + [1] * 2
     assert results == [("", 1), (judge.codec.decode(raw[1][:17]), 17), (judge.codec.decode(raw[2]), 34)]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "",
+        "</",
+        "</verification>",
+        "</ver",
+        "  </   ",
+        " extra",
+        "</foo>",
+        "<verdict>",
+        "</verification>extra",
+        "<first_error_step>1</first_error_step></verification>",
+    ],
+)
+@pytest.mark.parametrize("forced", [False, True])
+def test_strict_confidence_boundary(exports, monkeypatch, tail, forced):
+    """A full, partial or absent root close is legal. No text or optional post-confidence elements are accepted."""
+    from verigen_rl.eval.judge import assemble_xml
+
+    judge = Judge(exports / "arm0")
+    critique = "This calculation needs another check."
+    prefix = f"<critique>{critique}</critique>"
+    result = "<verdict>FAIL</verdict><confidence>0.1</confidence>"
+    suffix = ("" if forced else prefix) + result + tail
+    legal = "</verification>".startswith(tail.strip())
+    expected = "<verification>" + prefix + result + ("</verification>" if legal else tail)
+    assert assemble_xml(prefix if forced else "", suffix) == expected
+    monkeypatch.setattr(judge, "_generate", lambda group, offset, solve: [(suffix, 17)])
+    (row,) = judge.batch([("A", "B", critique if forced else None)])
+    assert row["p"] == (0.1 if legal else None)
+    assert row["raw"] == expected and row["completion_tokens"] == 17
+    assert assemble_xml("", "incomplete") == "<verification>incomplete"
+
+
+@pytest.mark.parametrize("arm", [2, 3, 4])
+def test_merged_adapter_restores_pristine_weights_for_every_solver_call(exports, arm):
+    judge = Judge(exports / f"arm{arm}", merge=True)
+    assert judge._pristine and list(judge.model.peft_config) == ["default"]
+    base = Judge(exports / "arm0")
+    case = ("How many?", "3", "Check the remaining units.")
+    expected = base.solve(*case)
+    policy = judge.batch([case])
+    seen = []
+
+    def assert_base(module, args):
+        if not seen:
+            for weight, original in judge._pristine.items():
+                assert torch.equal(weight, original)
+            seen.append(True)
+
+    for _ in range(2):
+        with judge.model.register_forward_pre_hook(assert_base):
+            assert judge.solve(*case) == expected
+        assert seen.pop() and judge.batch([case]) == policy
+        assert not any(p.requires_grad for p in judge.model.parameters())
+
+
+def test_real_cuda_boolean_mask_guard_fails_before_inference(exports, monkeypatch):
+    """No GPU needed to force the non-SDPA admission branch on a real tiny HF model."""
+    import verigen_rl.eval.judge as module
+
+    native = Judge(exports / "arm0")
+    model = native.model
+    model.config._attn_implementation = "eager"
+    monkeypatch.setattr(module, "build_model", lambda *args: model)
+    cfg = TrainConfig.model_validate(native.cfg.model_dump() | {"device": "cuda", "dtype": "bfloat16"})
+    _, run_manifest, summary = module._export(exports / "arm0")
+    monkeypatch.setattr(module, "_export", lambda *args: (cfg, run_manifest, summary))
+    with pytest.raises(ValueError, match="SDPA"):
+        Judge(exports / "arm0")

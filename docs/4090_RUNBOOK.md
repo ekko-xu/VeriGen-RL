@@ -153,7 +153,7 @@ uv run python scripts/repair_mbpp.py "${args[@]}" --allow-remote-ood
 
 2. 在服务器建立独立目录 `D`。把原 `run` 下的 `data`、`run_manifest.json`、`prepare-data`、`sample-pool`、`distill-sft` 和完整 `arm0` 至 `arm4` 复制到 `$D/run`，把原 GPU 探测目录复制为 `$D/training-probe`。保留原有状态与部分预测在旧目录。将新候选包的 `keys.jsonl`、`process.jsonl`、`pool.jsonl`、`ledger.sqlite`、`ood_config.json`、`manifest.json` 和 `repair.json` 传入 `$D/holdout` 并比对文件摘要。源码必须有独立的 Git HEAD。只使用已经装好的 CPU 与 GPU 环境。
 
-3. 先在隔离 CPU 环境里执行以下命令。将 `OLD_GRADES` 绑定为只读的旧 `eval-all/.progress/verdicts`，将 `$D/run/eval-all` 绑定为可写，其他输入均可只读挂载。若无可复用的判题，去掉 `--reuse-verdicts` 参数。旧 MBPP+ 判定永不复用。
+3. 先在隔离 CPU 环境里执行以下命令。将 `OLD_GRADES` 绑定为只读的旧 `eval-all/.progress/verdicts`，将 `$D/run/eval-all` 绑定为可写，其他输入均可只读挂载。若无可复用的判题，去掉 `--reuse-verdicts` 参数。修复前的 MBPP+ 判定永不复用。若已有修复后完整的冻结包，必须同时匹配父回执、修复证明、题池、账本和原判题文件摘要，并逐条核对输入、结果及顺序，才可直接沿用全部判定。
 
 ```bash
 CUDA_VISIBLE_DEVICES='' PYTHONPATH="$PWD/src" "$CPU_PY" scripts/eval_frozen.py \
@@ -173,19 +173,6 @@ echo $! >"$log.pid"
 ```
 
 只在指定日 00:00 当分钟查卡。没有空卡、时间错过、指纹不符或磁盘不足均停止。按长度分组，每批上限 32 条和约 28,000 个含生成预算的 token，显存不足自动缩批，单条仍失败时中止。分配器限额为 18.9 GB，保留 20 GB 峰值门槛。每条结果保存原位置、输入摘要、输出及用量，最终恢复原序。查看 `artifacts/shared-night/$DAY/eval-only.log` 中的实际批次进度。五臂合计 100,360 条主判别，另算干预。评测封存后释放 CUDA 上下文，再由 CPU 生成报告。若达到截止时间，仅保留可验证的部分进度，后续重启需另获授权。
-
-### SHARED 共享机完整训练
-
-只允许上海时间 **00:00 当分钟** 启动以下控制器。先确认 `$W` 是仓库父目录，均为本人私有 0700，运行目录、模型、测试包均已就绪。取上述 CPU 准备阶段的同一份代码。将命令里的 uv 换成授权用户可执行文件的绝对路径。不要在白天额外同步 GPU 环境或占卡预检。
-
-```bash
-python3.12 scripts/shared_night.py --uv "$(command -v uv)" \
-  --run-dir "$R" --model-path "$M" --holdout "$H" --min-disk-gib 40
-```
-
-- 只看物理 2、3，顺序选第一张空闲 4090。要求利用率为 0、已用显存小于 256 MiB、无计算 PID。取不到状态就不启动。没有空卡则当晚结束。安装后每个用卡进程还要重新核实空闲状态和物理 UUID，期间卡被占用就停止。
-- 使用本人文件锁及真实进程名。空闲检测无法替代集群调度器的独占分配。工作盘与缓存盘各保留至少 40 GiB，数据盘最少 20 GiB。只清理能证明属于本项目的可再建缓存，保留权重、日志、账本及原始证据。
-- 日志写在 `artifacts/shared-night/YYYY-MM-DD/`。05:53:30 开始给本次子进程组发送 TERM，15 秒后必要时强制终止。GPU 进程另有 05:55 截止保护。如获得下一晚授权，再检查空卡并从最近完整 checkpoint 恢复。避免手动启动重复工作。
 
 ### 其他已获授权的独占 Linux 4090
 

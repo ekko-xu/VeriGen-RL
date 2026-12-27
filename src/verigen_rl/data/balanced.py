@@ -70,8 +70,7 @@ class BalancedGroupSampler:
             raise ValueError("perturbed candidates are train-only")
         self._rng = Random(seed)
         self._bins: dict[str, dict[str, list[PoolItem]]] = {key: defaultdict(list) for key in (*_WEIGHTS, _PERTURBED)}
-        seen = set()
-        excluded = Counter()
+        seen, excluded = set(), Counter()
         # Canonicalize ledger arrival order before drawing any random numbers.
         for row in sorted(rows, key=lambda item: item.candidate.candidate_id):
             # Recheck PoolItem lineage even for unvalidated model_copy updates.
@@ -107,9 +106,7 @@ class BalancedGroupSampler:
             if available[label] < quota:
                 raise ValueError(f"insufficient {label}: need {quota}, available {available[label]}")
 
-        selected = []
-        totals = Counter()
-        by_generator = defaultdict(Counter)
+        selected, totals, by_generator = [], Counter(), defaultdict(Counter)
         for label, quota in quotas.items():
             for _ in range(quota):
                 bucket = self._bins[label]
@@ -125,15 +122,8 @@ class BalancedGroupSampler:
                 totals[g] += 1
         self._rng.shuffle(selected)
         ids = [item.candidate.candidate_id for item in selected]
-        self.last_stats = {
-            **self._meta,
-            "batch": self._batch,
-            "size": size,
-            "counts": quotas,
-            "inventory_before": inventory,
-            "by_generator": dict(by_generator),
-            "hard_sources": Counter(item.hard_source for item in selected if item.hard_source),
-            "selected_sha256": digest(ids),
-        }
+        sources = Counter(item.hard_source for item in selected if item.hard_source)
+        self.last_stats = self._meta | {"batch": self._batch, "size": size, "counts": quotas, "inventory_before": inventory}
+        self.last_stats.update(by_generator=dict(by_generator), hard_sources=sources, selected_sha256=digest(ids))
         self._batch += 1
         return selected
