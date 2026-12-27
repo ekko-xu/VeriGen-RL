@@ -22,13 +22,22 @@ _ENV = {"VLLM_ENABLE_V1_MULTIPROCESSING": "0", "VLLM_NO_USAGE_STATS": "1", "HF_H
 _FLAGS = {
     "dtype": "bfloat16",
     "max_model_len": 2048,
-    "gpu_memory_utilization": 0.72,
+    "gpu_memory_utilization": 0.62,
     "enable_prefix_caching": True,
     "max_lora_rank": 32,
     "max_num_seqs": 128,
     "generation_config": "vllm",
 }
-_GREEDY = {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "max_tokens": 512}
+_GREEDY = {
+    "temperature": 0.0,
+    "top_p": 1.0,
+    "top_k": -1,
+    "max_tokens": 512,
+    "ignore_eos": True,
+    "min_tokens": 0,
+    "skip_special_tokens": False,
+    "spaces_between_special_tokens": False,
+}
 
 
 def _generate(llm, params, adapter, prompts: list, solve: bool) -> list:
@@ -78,6 +87,18 @@ def _worker() -> int:
         runtime = spec["runtime"]
         if vllm.__version__ != runtime["version"]:
             raise ValueError("unexpected vLLM version")
+        for mode in ("judge", "revision"):
+            kwargs = runtime["sampling"][mode]
+            stop_ids = kwargs.get("stop_token_ids")
+            if (
+                kwargs.get("ignore_eos") is not True
+                or kwargs.get("min_tokens") != 0
+                or not isinstance(stop_ids, list)
+                or len(stop_ids) != 1
+                or type(stop_ids[0]) is not int
+                or stop_ids[0] < 0
+            ):
+                raise ValueError("expected single-EOS stop_token_ids with ignore_eos")
         params = {key: vllm.SamplingParams(**kwargs) for key, kwargs in runtime["sampling"].items()}
         stage = "engine"
         llm = vllm.LLM(model=spec["model"], **runtime["flags"])
@@ -136,7 +157,20 @@ def _python3(python: Path) -> str:
     return str(sibling)
 
 
-def backend_config(python: Path, eager: bool = False) -> dict:
+def _eos_token_id(model_path: Path | None) -> int | None:
+    if model_path is None or not (Path(model_path) / "tokenizer_config.json").is_file():
+        return None
+    from transformers import AutoTokenizer
+
+    eos = AutoTokenizer.from_pretrained(model_path, local_files_only=True, trust_remote_code=False).eos_token_id
+    if type(eos) is not int or eos < 0:
+        raise ValueError("missing tokenizer eos_token_id")
+    return eos
+
+
+def backend_config(
+    python: Path, eager: bool = False, model_path: Path | None = None, eos_token_id: int | None = None
+) -> dict:
     """Collect identity before allowing checkpoint replay, without initializing CUDA."""
     version = subprocess.check_output(
         [_python3(python), "-Bu", "-c", "import importlib.metadata as m; print(m.version('vllm'))"],
@@ -145,13 +179,17 @@ def backend_config(python: Path, eager: bool = False) -> dict:
         stderr=subprocess.DEVNULL,
         timeout=15,
     ).strip()
+    eos = eos_token_id if eos_token_id is not None else _eos_token_id(model_path)
+    if eos is not None and (type(eos) is not int or eos < 0):
+        raise ValueError("invalid eos_token_id")
+    greedy = _GREEDY | ({"stop_token_ids": [eos]} if eos is not None else {})
     return {
         "backend": "vllm",
         "version": version,
         "environment": _ENV.copy(),
         "flags": _FLAGS | {"enforce_eager": eager},
         "enable_lora_by_arm": [False, None, True, True, True],
-        "sampling": {"judge": _GREEDY | {"stop": [STOP], "include_stop_str_in_output": True}, "revision": _GREEDY | {"stop": None}},
+        "sampling": {"judge": greedy | {"stop": [STOP], "include_stop_str_in_output": True}, "revision": greedy | {"stop": None}},
         "chunk_size": _CHUNK,
     }
 
@@ -183,7 +221,7 @@ class VLLMJudge(Judge):
         self.train, self.base, self.scratch = train, model_path.resolve(), scratch
         self.python, self.verified, self.on_peak = python, verified, on_peak
         self.allow_fallback, self.external_peak = allow_fallback, external_peak
-        self.runtime = backend_config(python, eager)
+        self.runtime = backend_config(python, eager, model_path=self.base)
         self.peak_reserved = 0
         self.stack = ExitStack()
         self.pid = None
@@ -232,6 +270,12 @@ class VLLMJudge(Judge):
     def _start(self) -> None:
         native = self.verified or Judge(self.train, model_path=self.base)
         self.cfg, self.run, self.codec = native.cfg, native.run, native.codec
+        if type(self.codec.eos) is not int or self.codec.eos < 0:
+            raise ValueError("missing codec eos_token_id")
+        for mode in ("judge", "revision"):
+            cfg_s = self.runtime["sampling"][mode]
+            if cfg_s.get("ignore_eos") is not True or cfg_s.get("stop_token_ids") != [self.codec.eos]:
+                raise ValueError("vLLM sampling stop_token_ids must match codec.eos")
         self.tokens = dict.fromkeys(native.tokens, 0)
         cfg = self.cfg
         if (

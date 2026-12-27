@@ -64,7 +64,7 @@ def test_config_version_flags_and_offline_environment(worker, client, monkeypatc
     assert runtime["flags"] == {
         "dtype": "bfloat16",
         "max_model_len": 2048,
-        "gpu_memory_utilization": 0.72,
+        "gpu_memory_utilization": 0.62,
         "enable_prefix_caching": True,
         "max_lora_rank": 32,
         "max_num_seqs": 128,
@@ -77,16 +77,42 @@ def test_config_version_flags_and_offline_environment(worker, client, monkeypatc
         "top_p": 1.0,
         "top_k": -1,
         "max_tokens": 512,
+        "ignore_eos": True,
+        "min_tokens": 0,
+        "skip_special_tokens": False,
+        "spaces_between_special_tokens": False,
         "stop": ["</confidence>"],
         "include_stop_str_in_output": True,
     }
-    assert runtime["sampling"]["revision"]["stop"] is None
+    rev = runtime["sampling"]["revision"]
+    assert rev["stop"] is None
+    assert rev["ignore_eos"] is True and rev["min_tokens"] == 0
+    assert rev["skip_special_tokens"] is False and rev["spaces_between_special_tokens"] is False
     monkeypatch.setenv("VERIGEN_SHARED_OWNER", "123")
     monkeypatch.setenv("HF_TOKEN", "test-placeholder")
     assert "HF_TOKEN" not in worker._environment()
     assert worker._environment()["VERIGEN_SHARED_OWNER"] == "123"
     assert worker._environment()["VLLM_ENABLE_V1_MULTIPROCESSING"] == "0"
     assert worker._environment()["HF_HUB_OFFLINE"] == worker._environment()["VLLM_NO_USAGE_STATS"] == "1"
+
+
+def test_backend_config_resolves_single_eos_from_local_tokenizer(worker, monkeypatch, tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    raw = Tokenizer(models.WordLevel({"<pad>": 0, "<eos>": 1, "<unk>": 2}, unk_token="<unk>"))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok = PreTrainedTokenizerFast(tokenizer_object=raw, pad_token="<pad>", eos_token="<eos>", unk_token="<unk>")
+    tok.save_pretrained(snap)
+    (snap / "generation_config.json").write_text(json.dumps({"eos_token_id": [1, 2]}))
+    monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: "0.17.1\n")
+    cfg = worker.backend_config(Path(sys.executable), model_path=snap)
+    assert cfg["flags"]["gpu_memory_utilization"] == 0.62
+    for mode in ("judge", "revision"):
+        s = cfg["sampling"][mode]
+        assert s["ignore_eos"] is True and s["min_tokens"] == 0 and s["stop_token_ids"] == [1]
 
 
 def test_token_pipe_real_subprocess_chunking_and_xml(client):

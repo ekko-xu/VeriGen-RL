@@ -126,7 +126,7 @@ class Pipeline:
             import transformers
 
             spec["batch_size"] = a.batch_size
-            config = backend_config(a.vllm_python, a.vllm_eager) if a.backend == "vllm" else {"backend": "hf"}
+            config = backend_config(a.vllm_python, a.vllm_eager, model_path=a.model_path) if a.backend == "vllm" else {"backend": "hf"}
             spec["backend"] = config | {"parent_torch": str(torch.__version__), "transformers": transformers.__version__}
         if stage == "eval-all" and not a.smoke:
             if not a.holdout:
