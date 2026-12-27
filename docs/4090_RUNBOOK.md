@@ -1,6 +1,41 @@
 # 4090 实跑操作手册
 
-适用范围是单张 24 GB RTX 4090。先把输入、沙箱、模型和预算准备好，再做一次真实显存探测。v3 已有单卡 4B 训练与预检回执。新批量评测的峰值和吞吐待实测。 下列脚本不会申请 Colab。
+适用范围是单张 24 GB RTX 4090。先准备数据、沙箱、模型和预算，再做真实显存探测。下列脚本不会申请 Colab。
+
+## 本次运行记录
+
+2026-12-27 的 `eval06` 复用 v3 已训练权重。训练提交 `8df6a18`，评测提交 `d609377`。本次训练池、验证池和测试池按既定题族、精确哈希与 5-gram 规则审计，记录的跨池重叠数为 0。该检查不能排除所有语义改写或底座预训练时接触过的题目。
+
+| 阶段 | 实测范围 | 耗时 | 峰值显存 |
+| --- | --- | ---: | ---: |
+| v3 压力探测 | 真实 4B，合成输入，BF16 双 LoRA，序列长 2,048，G=8，更新 1 步 | 仅作硬件验收 | 13.79 GB |
+| `eval-all` | 五臂、选解和适用的三项审计 | 7,624.95 秒 | 18.39 GB |
+| `build-report` | 释放 CUDA 后在 CPU 统计与绘图 | 239.14 秒 | 不使用 GPU |
+
+显存按十进制 GB 计。评测峰值为 18,385,731,584 字节。四个生成臂使用 vLLM，按 512 条分块，单次最多调度 128 个序列。标量臂使用 Transformers，批大小上限 64。五臂处理 100,360 条主评测输入和 5,195 条审计记录。计时含模型切换和审计，排除早先的候选生成、预判题和训练。不同长度与后端的吞吐不可直接互换。
+
+**本机复核**　私有报告副本放在 `artifacts/eval06/run/build-report/`，Git 忽略整个运行目录。下面在仓库根目录校验报告清单、父回执及 10 个输出文件。完整数据、权重和逐题预测仍在原受控运行目录，复核全链需在该环境调用 `verigen_rl.utils.seal.verify(root, "build-report", "benchmark")`。
+
+```sh
+uv run python - <<'CHECK'
+import hashlib, json
+from pathlib import Path
+
+root = Path("artifacts/eval06/run")
+path = root / "build-report/manifest.json"
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+assert sha(path) == "16dccbae9e292ed52d1dfae8aba4c68b13386f694faffef477162e8411a0431c"
+m = json.loads(path.read_bytes())
+assert (m["mode"], m["stage"], m["exit_status"]) == ("benchmark", "build-report", 0)
+assert m["requires"]["eval-all"] == sha(root / "eval-all/manifest.json")
+assert len(m["files"]) == 10 and all(sha(root / k) == v for k, v in m["files"].items())
+print("Verified 10 benchmark outputs")
+CHECK
+```
+
+读取 `statistics.json` 时，`arms` 表示每臂的结果，`paired.rlvr_bin` 比较二元臂与校准臂并对概率指标取共同合法样本。各选解方法的 `vs_orm` 字段统一对照 ORM 的最高分选解。数值用未舍入的数据计算，最后再取显示精度。见[结果表](../README.md#五臂实测结果)。
 
 ## 1. 私有目录与离线检查
 
