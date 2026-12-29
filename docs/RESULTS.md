@@ -50,4 +50,4 @@
 
 - [五臂完整结果表](../README.md#五臂实测结果)和[运行记录](4090_RUNBOOK.md#本次运行记录)列出统计口径、版本、耗时及文件校验方法。
 - [单底座与参考适配器](../src/verigen_rl/models/backbone.py)、[分块概率计算](../src/verigen_rl/training/memory_ops.py)、[策略损失](../src/verigen_rl/training/grpo_loss.py)和[在线训练循环](../src/verigen_rl/training/train_rlvr.py)对应训练实现。
-- [整题配对统计](../src/verigen_rl/stats/bootstrap.py)、[候选选解](../src/verigen_rl/eval/tts_evaluator.py)和[三项干预](../src/verigen_rl/eval/causal_audits.py)对应评测实现。更多技术推导见[面试 15 问](DESIGN.md)。
+- [整题配对统计](../src/verigen_rl/stats/bootstrap.py)、[候选选解](../src/verigen_rl/eval/tts_evaluator.py)和[三项干预](../src/verigen_rl/eval/causal_audits.py)对应评测实现。更多技术推导见[15 个设计问题](DESIGN.md)。

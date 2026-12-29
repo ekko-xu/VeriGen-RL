@@ -13,12 +13,12 @@ from verigen_rl.training.data import load_data
 from verigen_rl.utils.seal import checksum, seal, verify
 
 if __package__:
-    from . import shared_night, preflight_4090, run_4090_pipeline
+    from . import preflight_4090, run_4090_pipeline, shared_night
     from .evaluate_pool import grade_pool
 else:
-    import shared_night
     import preflight_4090
     import run_4090_pipeline
+    import shared_night
     from evaluate_pool import grade_pool
 
 
